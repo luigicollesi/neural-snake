@@ -92,6 +92,14 @@ def phase_progress(data, reports):
     return 0,0,"Treinamento interrompido"
 
 
+def compact_count(value):
+    if value<1000:
+        return str(value)
+    if value<1_000_000:
+        return f"{value/1000:.1f}k"
+    return f"{value/1_000_000:.1f}M"
+
+
 def next_clip(events, seen):
     """Oldest unseen category first, preventing starvation by frequent events."""
     candidates=[clip for kind,clip in events.items() if clip["id"]>seen.get(kind,0)]
@@ -434,6 +442,7 @@ class Dashboard:
     def poll(self):
         try:
             changed=False
+            highlights_changed=False
             if self.directory:
                 if self.changed("population.json"):
                     data=read_json(self.directory/"population.json")
@@ -454,7 +463,7 @@ class Dashboard:
                         highlights=read_json(self.directory/filename)
                         if highlights:
                             self.highlight_data[name]=highlights
-                            changed=True
+                            highlights_changed=True
                 if self.process is not None and self.process.poll() is not None:
                     code=self.process.wait()
                     self.process=None
@@ -482,7 +491,7 @@ class Dashboard:
             resized=sizes!=self.last_sizes
             self.last_sizes=sizes
             playing=self.advance_highlights()
-            if changed or resized or playing:
+            if changed or highlights_changed or resized or playing:
                 self.draw_arenas()
             if changed or resized:
                 self.draw_chart()
@@ -540,11 +549,11 @@ class Dashboard:
                 self.table.insert("","end",iid=a["name"],values=vals,tags=(str(i),))
 
     def playback(self,name):
-        return self.playbacks.setdefault(name,dict(clip=None,index=0,hold=0,seen={}))
+        return self.playbacks.setdefault(name,dict(clip=None,index=0,hold=0,event_hold=0,seen={}))
 
     def start_clip(self,name,clip):
         state=self.playback(name)
-        state.update(clip=clip,index=0,hold=0)
+        state.update(clip=clip,index=0,hold=0,event_hold=0)
         state["seen"][clip["kind"]]=clip["id"]
 
     def advance_highlights(self):
@@ -552,6 +561,9 @@ class Dashboard:
         for name in self.display_names:
             state=self.playback(name)
             clip=state["clip"]
+            if clip and state["index"]==clip["event_index"] and state["event_hold"]<2:
+                state["event_hold"]+=1
+                continue
             if clip and state["index"]<len(clip["frames"])-1:
                 state["index"]+=1
                 changed=True
@@ -658,7 +670,7 @@ class Dashboard:
                 right=x0+7+(k+1)*(bw-14)/4-2
                 tags=(f"event:{name}:{kind}",) if kind in events else ()
                 canvas.create_rectangle(left,y0+bh-25,right,y0+bh-7,fill=PANEL,outline="",tags=tags)
-                canvas.create_text((left+right)/2,y0+bh-16,text=f"{labels[kind]} {counts.get(kind,0)}",
+                canvas.create_text((left+right)/2,y0+bh-16,text=f"{labels[kind]} {compact_count(counts.get(kind,0))}",
                     fill=EVENT_COLORS[kind] if kind in events else MUTED,font=("TkDefaultFont",8),tags=tags)
 
     def draw_chart(self):

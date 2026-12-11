@@ -57,9 +57,32 @@ def test_dashboard_real_widgets(monkeypatch,tmp_path):
         app.refresh_idle()
         assert len(app.table.get_children())==8
         app.draw_arenas()
+        assert app.display_names==list("ABCDEFGH")
+        texts=[app.board.itemcget(item,"text") for item in app.board.find_all() if app.board.type(item)=="text"]
+        assert all(f"Rede {name}" in texts for name in "ABCDEFGH")
+        from neural_snake.game import Game
+        from neural_snake.telemetry import snapshot
+        board=snapshot(Game(players=4,seed=2))
+        for i,name in enumerate("ABCDEFGH"):
+            group="ABCD" if i<4 else "EFGH"
+            clip=dict(id=i+1,kind="fruit",phase="self_play",group=list(group),seat=i%4,
+                      reward=.1,event_index=1,frames=[board,board])
+            app.highlight_data[name]=dict(events={"fruit":clip},counts={"fruit":1})
+        assert app.advance_highlights()
+        app.draw_arenas()
+        assert all(app.playback(name)["clip"]["kind"]=="fruit" for name in "ABCDEFGH")
         app.draw_chart()
         app.set_phase("self_play")
         assert app.last_phase=="self_play"
         assert app.process is None
     finally:
         app.close()
+
+
+def test_clip_selection_does_not_starve_rare_event():
+    events={"death":{"kind":"death","id":99},"fruit":{"kind":"fruit","id":100},
+            "win":{"kind":"win","id":4}}
+    assert dashboard.next_clip(events,{})["kind"]=="win"
+    assert dashboard.next_clip(events,{"win":4})["kind"]=="death"
+    assert dashboard.next_clip(events,{"win":4,"death":99})["kind"]=="fruit"
+    assert dashboard.next_clip(events,{"win":4,"death":99,"fruit":100}) is None
