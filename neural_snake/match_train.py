@@ -94,12 +94,13 @@ def validation_report(results, total, paths):
                 by_opponent=by_opponent, matches=results)
 
 
-def validate(model, pool, paths, players, rounds, seed, output):
+def validate(model, pool, paths, players, rounds, seed, output, stop_path=None):
     """Frozen policy, separate opponents and seeds; no optimizer updates."""
+    stop_path = stop_path or output/"stop.request"
     lineups = list(validation_lineups(len(pool), players-1, rounds))
     results = []
     for i, lineup in enumerate(lineups):
-        if (output/"stop.request").exists():
+        if stop_path.exists():
             break
         torch.manual_seed(seed+i)
         env = SnakeEnv(players=players, opponent_pool=pool, fixed_lineup=lineup)

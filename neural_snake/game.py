@@ -20,6 +20,8 @@ class Game:
         if players not in (2, 4) or size < 7 or fruit_count < 0 or max_turns < 1:
             raise ValueError("Invalid game configuration")
         self.size = size
+        self.players = players
+        self.full_board_draw = False
         self.fruit_count = fruit_count
         self.max_turns = max_turns
         self.rng = random.Random(seed)
@@ -40,6 +42,10 @@ class Game:
             self.snakes.append(Snake([(x - i*dx, y - i*dy) for i in range(3)]))
         self.snakes.extend(Snake([], alive=False) for _ in range(4-players))
         self._refill_food()
+
+    @property
+    def occupancy(self):
+        return len({p for s in self.snakes if s.alive for p in s.body}) / self.size**2
 
     def _refill_food(self):
         occupied = {p for s in self.snakes if s.alive for p in s.body}
@@ -96,7 +102,8 @@ class Game:
         if len(survivors) == 1:
             self.winner = survivors[0]
             rewards[self.winner] += WIN
-        self.finished = len(survivors) <= 1 or self.turn >= self.max_turns
+        self.full_board_draw = len(survivors) == self.players and self.occupancy == 1.0
+        self.finished = self.full_board_draw or len(survivors) <= 1 or self.turn >= self.max_turns
         if not self.finished:
             self._refill_food()
         return rewards

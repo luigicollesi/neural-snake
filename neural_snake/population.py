@@ -1,0 +1,235 @@
+"""Local population qualification, self-play and frozen verification."""
+import argparse
+import csv
+from pathlib import Path
+from time import monotonic
+
+import torch
+from stable_baselines3.common.env_util import make_vec_env
+
+from .checkpoint import atomic_save
+from .env import SnakeEnv
+from .match_train import train_matches, validate
+from .network import create_model
+from .opponents import load_opponents, opponent_name
+from .rotation import Rotation, MatchGoal, validate_pools
+from .self_play import play_match, update_round
+from .telemetry import Telemetry, snapshot, write_json
+from .tournament import schedule
+
+
+def agent_name(i):
+    return chr(ord("A")+i)
+
+
+def run(args):
+    output = args.output
+    output.mkdir(parents=True, exist_ok=True)
+    if (output/"population.json").exists() or any(output.glob("model_*.zip")):
+        raise FileExistsError("Choose a fresh population directory")
+    count = args.players*2
+    validate_pools(args.opponent,args.validation,args.players-1)
+    torch.set_num_threads(2)
+    training = load_opponents(args.opponent)
+    heldout = load_opponents(args.validation)
+    for opponent in training+heldout:
+        if hasattr(opponent,"check"):
+            opponent.check()
+    stop = output/"stop.request"
+    started = monotonic()
+    models = []
+    state = dict(phase="qualification", players=args.players, seed=args.seed,
+                 agents=[dict(name=agent_name(i),status="pending",matches=0,covered=0,
+                              wins=0,draws=0,full_draws=0,self_matches=0,reward=0.0)
+                         for i in range(count)], opponent_count=len(training),
+                 cycle=0,round=0,rounds=len(schedule(args.players)), arenas=[None,None],
+                 active_agent=None, verification=None, reason=None, training=list(args.opponent),
+                 validation=list(args.validation))
+    def publish():
+        state["elapsed_seconds"] = monotonic()-started
+        write_json(output/"population.json",state)
+    def save_models():
+        for i,m in enumerate(models):
+            atomic_save(m,output/f"model_{agent_name(i)}.zip")
+    def finish(reason):
+        state["reason"] = reason
+        state["phase"] = "completed" if reason=="full_board_verified" else "stopped"
+        publish()
+    # Independent initialization, qualification sequentially to limit memory/CPU.
+    for i in range(count):
+        env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=training,
+                           rotation=Rotation(len(training),args.players-1),track_board=True),
+                           n_envs=1,seed=args.seed+i)
+        models.append(create_model(env,args.channels,args.features,args.seed+i))
+    publish()
+    # Save initial population so a safe early stop still exports every member.
+    save_models()
+    for i,model in enumerate(models):
+        if stop.exists():
+            finish("manual_stop")
+            return
+        directory = output/agent_name(i)
+        directory.mkdir()
+        goal = MatchGoal(len(training),args.matches or None)
+        agent = state["agents"][i]
+        state["active_agent"] = agent_name(i)
+        agent["status"] = "training"
+        publish()
+        monitor = PopulationTelemetry(directory,goal,state,agent,publish,stop,
+                                      [opponent_name(p) for p in args.opponent])
+        reason = train_matches(model,monitor,goal,directory)
+        atomic_save(model,output/f"model_{agent_name(i)}.zip")
+        model.get_env().close()
+        agent["status"] = "qualified" if reason=="all_opponents_beaten" else reason
+        publish()
+        if reason=="manual_stop" or stop.exists():
+            finish("manual_stop")
+            return
+    if not all(a["status"]=="qualified" for a in state["agents"]):
+        finish("qualification_incomplete")
+        return
+
+    state["active_agent"] = None
+    state["phase"] = "self_play"
+    history = output/"self_play.csv"
+    frame_stamp = [float("-inf"),float("-inf")]
+    def frame(arena,group,game):
+        state["arenas"][arena] = dict(group=[agent_name(i) for i in group],
+                                      board=snapshot(game),occupancy=game.occupancy)
+        now = monotonic()
+        if now-frame_stamp[arena]>=0.25 or game.finished:
+            frame_stamp[arena]=now
+            publish()
+    def log_round(results):
+        with history.open("a",newline="",encoding="utf-8") as stream:
+            writer=csv.writer(stream)
+            if stream.tell()==0:
+                writer.writerow(["cycle","round","arena","group","winner","turns","occupancy","full_board_draw"])
+            for a,r in enumerate(results):
+                writer.writerow([state["cycle"],state["round"],a+1,
+                                 "".join(agent_name(i) for i in r["group"]),
+                                 agent_name(r["winner"]) if r["winner"] is not None else "",
+                                 r["turns"],r["occupancy"],r["full_board_draw"]])
+    # Seeds are independent from the qualification and held-out validation ranges.
+    seed = args.seed+2**32
+    while not stop.exists():
+        state["cycle"] += 1
+        state["phase"] = "self_play"
+        state["verification"] = None
+        cycle_full = True
+        for r,pair in enumerate(schedule(args.players, None if args.players==2 else seed),1):
+            if stop.exists():
+                break
+            state["round"] = r
+            state["arenas"] = [None,None]
+            results,buffers = [],{}
+            for arena,group in enumerate(pair):
+                result, trajectories=play_match(models,group,seed,learn=True,
+                    on_frame=lambda g,a=arena,p=group:frame(a,p,g))
+                seed+=1
+                results.append(result)
+                buffers.update(trajectories)
+            update_round(models,buffers)
+            for result in results:
+                cycle_full &= result["full_board_draw"]
+                for i in result["group"]:
+                    a=state["agents"][i]
+                    a["self_matches"]+=1
+                    a["wins"]+=int(result["winner"]==i)
+                    a["draws"]+=int(result["winner"] is None)
+                    a["full_draws"]+=int(result["full_board_draw"])
+                    a["reward"]+=result["rewards"][str(i)]
+            log_round(results)
+            publish()
+        save_models()
+        if stop.exists():
+            break
+        if not cycle_full:
+            continue
+        # Only a fresh, fully frozen cycle can certify the stop condition.
+        state["phase"]="verification"
+        state["verification"]=dict(passed=0,total=2*state["rounds"],complete=False)
+        verified=True
+        for r,pair in enumerate(schedule(args.players,seed),1):
+            state["round"]=r
+            state["arenas"]=[None,None]
+            for arena,group in enumerate(pair):
+                if stop.exists():
+                    verified=False
+                    break
+                result,_=play_match(models,group,seed,learn=False,
+                     on_frame=lambda g,a=arena,p=group:frame(a,p,g))
+                seed+=1
+                if result["full_board_draw"]:
+                    state["verification"]["passed"]+=1
+                else:
+                    verified=False
+                publish()
+            if not verified:
+                break
+        state["verification"]["complete"]=verified
+        publish()
+        if not verified:
+            continue
+        state["phase"]="validation"
+        reports={}
+        for i,model in enumerate(models):
+            if stop.exists():
+                break
+            state["active_agent"]=agent_name(i)
+            publish()
+            directory=output/agent_name(i)
+            # validate() observes the same session-level stop request.
+            report=validate(model,heldout,args.validation,args.players,args.validation_rounds,
+                            args.seed+2**31,directory,stop_path=stop)
+            reports[agent_name(i)]=report
+            write_json(output/"validation.json",reports)
+        if stop.exists():
+            break
+        finish("full_board_verified")
+        return
+    save_models()
+    finish("manual_stop")
+
+
+class PopulationTelemetry(Telemetry):
+    def __init__(self,directory,goal,state,agent,publish,stop,names):
+        super().__init__(directory,None,goal=goal,opponent_names=names)
+        self.state,self.agent,self.publish_population,self.stop=state,agent,publish,stop
+
+    def _on_rollout_start(self):
+        if self.stop.exists():
+            (self.directory/"stop.request").touch()
+        super()._on_rollout_start()
+
+    def publish(self,status="training",force=False):
+        previous=self.last_publish
+        super().publish(status,force)
+        if self.last_publish!=previous:
+            self.agent.update(matches=self.goal.matches,covered=len(self.goal.covered),
+                              streak=self.goal.streak,qualifying_wins=self.wins,
+                              steps=self.completed_steps)
+            self.state["arenas"][0]=dict(group=[self.agent["name"]],board=self.board,
+                                          occupancy=len({tuple(p) for s in self.board["snakes"] if s["alive"] for p in s["body"]})/self.board["size"]**2)
+            self.publish_population()
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--players",type=int,choices=(2,4),default=2)
+    p.add_argument("--matches",type=int,default=0)
+    p.add_argument("--seed",type=int,default=42)
+    p.add_argument("--channels",type=int,nargs="+",default=[16,16])
+    p.add_argument("--features",type=int,default=32)
+    p.add_argument("--opponent",action="append",default=[])
+    p.add_argument("--validation",action="append",default=[])
+    p.add_argument("--validation-rounds",type=int,default=20)
+    p.add_argument("--output",type=Path,required=True)
+    args=p.parse_args()
+    if args.matches<0 or not 0<=args.seed<2**31-8 or min(args.channels)<1 or args.features<1 or args.validation_rounds<1:
+        p.error("Invalid population configuration")
+    run(args)
+
+
+if __name__=="__main__":
+    main()
