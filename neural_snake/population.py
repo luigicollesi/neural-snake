@@ -80,10 +80,16 @@ def run_population(args,services,environments):
     def publish():
         state["elapsed_seconds"] = monotonic()-started
         write_json(output/"population.json",state)
-    def save_models():
+    last_save=monotonic()
+    def save_models(force=True):
+        nonlocal last_save
+        now=monotonic()
+        if not force and now-last_save<60 and not any(m.num_timesteps-state["agents"][i]["saved_steps"]>=8192 for i,m in enumerate(models)):
+            return
         for i,m in enumerate(models):
             atomic_save(m,output/f"model_{agent_name(i)}.zip")
             state["agents"][i]["saved_steps"]=m.num_timesteps
+        last_save=now
     def finish(reason):
         highlights.publish(force=True)
         state["active_agent"] = None
@@ -187,6 +193,7 @@ def run_population(args,services,environments):
     # Qualification environments are already released; also drop ExitStack
     # callbacks retaining the original model objects before structural pruning.
     environments.close()
+    del model
     training.clear()
     services.close()
     state["active_agent"] = None
@@ -275,7 +282,7 @@ def run_population(args,services,environments):
         if not stop.exists() and not cycle_full:
             for i,model in enumerate(models):
                 maybe_expand(model,trends[i],state["agents"][i],output/agent_name(i),"self_play",(args.seed+model.num_timesteps+i)%2**31)
-        save_models()
+        save_models(force=cycle_full or stop.exists())
         highlights.publish(force=True)
         publish()
         if stop.exists():

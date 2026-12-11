@@ -63,7 +63,8 @@ def collect(model, env, callback, goal, capacity=256):
 
 def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interval=8192):
     env = model.get_env()
-    checkpoint = UpdatedCheckpoint(output / "checkpoints", interval=checkpoint_interval)
+    checkpoint = UpdatedCheckpoint(output / "checkpoints", interval=checkpoint_interval,
+                                   retain=3 if hasattr(monitor,"after_update") else None)
     _, callback = model._setup_learn(1, callback=[checkpoint, monitor],
                                     reset_num_timesteps=False, tb_log_name="match")
     try:

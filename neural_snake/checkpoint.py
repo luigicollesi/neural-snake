@@ -152,12 +152,15 @@ def export_population(source, destination):
 class UpdatedCheckpoint(BaseCallback):
     """At rollout start the preceding PPO update has already completed."""
 
-    def __init__(self, directory, interval=8192):
+    def __init__(self, directory, interval=8192, retain=None):
         super().__init__()
         if interval < 1:
             raise ValueError("interval must be positive")
         self.directory = Path(directory)
         self.interval = interval
+        if retain is not None and retain<2:
+            raise ValueError("retain must preserve at least two checkpoints")
+        self.retain=retain
         self.last_saved = 0
 
     def _on_training_start(self):
@@ -170,6 +173,14 @@ class UpdatedCheckpoint(BaseCallback):
         if self.num_timesteps - self.last_saved >= self.interval:
             atomic_save(self.model, self.directory / f"ppo_{self.num_timesteps}_steps.zip")
             self.last_saved = self.num_timesteps
+            if self.retain is not None:
+                paths=[]
+                for p in self.directory.glob("ppo_*_steps.zip"):
+                    match=re.fullmatch(r"ppo_(\d+)_steps\.zip",p.name)
+                    if match:
+                        paths.append((int(match.group(1)),p))
+                for _,p in sorted(paths,reverse=True)[self.retain:]:
+                    p.unlink(missing_ok=True)
 
     def _on_rollout_start(self):
         self._save_if_due()

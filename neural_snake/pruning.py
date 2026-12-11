@@ -96,39 +96,80 @@ def screen(models, candidate, index, groups, rng, stop):
     return True
 
 
-def audit(models,original,candidate,index,groups,rng,stop,progress,games=AUDIT_GAMES):
-    """Paired independent fresh seeds; strict empirical non-degradation.
+def loss_audit(trial, reference, groups, rng, stop, progress, games=AUDIT_GAMES):
+    """Conservative paired loss test; reference only needed on candidate failure.
 
-    The original pre-prune policy is the reference at every accepted width,
-    so a sequence of small tolerances cannot silently accumulate.
+    A candidate success cannot be a paired loss. Treat unobserved gains as
+    zero, which gives a valid conservative lower bound on the improvement.
     """
+    successes=checks=0
+    for j in range(games):
+        if stop.exists():
+            return None
+        lineup=rng.choice(groups)
+        group=rng.sample(lineup,len(lineup))
+        seed=rng.randrange(2**63)
+        a=trial(group,seed)
+        successes+=a
+        if not a:
+            checks+=1
+            if reference(group,seed):
+                progress(j+1,games)
+                return dict(accepted=False,tested=j+1,reason="integral_loss",
+                            reference_checks=checks,candidate_integral_rate=successes/(j+1))
+        if (j+1)%10==0 or j+1==games:
+            progress(j+1,games)
+    # No observed losses; unknown gains are conservatively counted as ties.
+    report=paired_bound(np.zeros(games),np.zeros(games),.05)
+    report=dict(lower_bound=report["lower_bound"],tested=games,
+                candidate_integral_rate=successes/games,reference_checks=checks)
+    report["accepted"]=report["lower_bound"]>=-MARGIN
+    return report
+
+
+def audit(models,original,candidate,index,groups,rng,stop,progress,games=AUDIT_GAMES):
     reference=list(models)
     reference[index]=original
     trial=list(models)
     trial[index]=candidate
-    before,after=[],[]
-    for j in range(games):
-        if stop.exists():
-            return None
-        group=rng.choice(groups)
-        group=rng.sample(group,len(group))
-        seed=rng.randrange(2**63)
-        b=integral(reference,group,seed)
-        a=integral(trial,group,seed)
-        before.append(b)
-        after.append(a)
-        if (j+1)%10==0 or j+1==games or a<b:
-            progress(j+1,games)
-        # No observed loss of a previously successful cooperative match.
-        if a<b:
-            return dict(accepted=False,tested=j+1,reason="integral_loss")
-    report=paired_bound(np.asarray(before),np.asarray(after),.05)
-    report["accepted"]=report["lower_bound"]>=-MARGIN and report["delta"]>=0
-    report["tested"]=games
-    return report
+    return loss_audit(lambda group,seed:integral(trial,group,seed),
+                      lambda group,seed:integral(reference,group,seed),
+                      groups,rng,stop,progress,games)
+
+
+def restore_member(models,state,output,i):
+    agent=state["agents"][i]
+    name=agent["name"]
+    restored=PPO.load(output/f"pre_prune_{name}.zip",device="cpu")
+    if hasattr(models[i],"_logger"):
+        restored.set_logger(models[i].logger)
+    detach(models[i])
+    detach(restored)
+    models[i]=restored
+    channels,features=dimensions(restored)
+    agent.update(channels=channels,features=features,parameters=parameters(restored),
+                 steps=restored.num_timesteps,saved_steps=restored.num_timesteps,
+                 prune_status="rolled_back",prune_reductions=0)
 
 
 def prune_population(models,state,output,publish,stop,seed,observer_factory=None):
+    # Candidate policies stay in memory; root checkpoints remain authoritative
+    # until the collective tests pass. A safe stop discards unverified changes.
+    passed=False
+    try:
+        passed=_prune_population(models,state,output,publish,stop,seed,observer_factory)
+        return passed
+    finally:
+        if not passed:
+            for i,agent in enumerate(state["agents"]):
+                if agent.get("prune_reductions",0):
+                    restore_member(models,state,output,i)
+            if state.get("pruning"):
+                state["pruning"]["stage"]="interrupted" if stop.exists() else "rejected"
+                publish()
+
+
+def _prune_population(models,state,output,publish,stop,seed,observer_factory=None):
     rng=random.Random(seed)
     count=len(models)
     players=state["players"]
@@ -189,16 +230,16 @@ def prune_population(models,state,output,publish,stop,seed,observer_factory=None
                     with (output/name/"pruning.csv").open("a",newline="",encoding="utf-8") as stream:
                         writer=csv.writer(stream)
                         if stream.tell()==0:
-                            writer.writerow(["attempt","old","new","channels","features","tested","lower_bound","accepted","reason"])
+                            writer.writerow(["attempt","old","new","channels","features","tested","lower_bound","accepted","reason","candidate_integral_rate","reference_checks"])
                         writer.writerow([progress["attempt"],old,new,str(channels),features,report["tested"],
-                                         report.get("lower_bound",""),report["accepted"],report.get("reason","audit" if report.get("faster",True) else "latency")])
+                                         report.get("lower_bound",""),report["accepted"],report.get("reason","audit" if report.get("faster",True) else "latency"),
+                                         report.get("candidate_integral_rate",""),report.get("reference_checks","")])
                     if report["accepted"]:
                         if hasattr(models[i],"_logger"):
                             candidate.set_logger(models[i].logger)
-                        atomic_save(candidate,output/f"model_{name}.zip")
                         models[i]=candidate
                         agent.update(channels=channels,features=features,parameters=new,
-                                     steps=candidate.num_timesteps,saved_steps=candidate.num_timesteps,
+                                     steps=candidate.num_timesteps,
                                      prune_reductions=agent["prune_reductions"]+1)
                         print(f"[Pruning] {name}: {old} -> {new} parameters",flush=True)
                         accepted=True
@@ -233,27 +274,52 @@ def prune_population(models,state,output,publish,stop,seed,observer_factory=None
             progress["tested"]+=1
             publish()
         return True
-    if gate():
+    passed=gate()
+    if passed and any(a["prune_reductions"] for a in state["agents"]):
+        # Independent cohort audit against the actual original population.
+        # Load original policies only for a failing group, never keep a
+        # duplicate full population resident for successful games.
+        progress.update(stage="population_audit",tested=0,games=AUDIT_GAMES)
+        publish()
+        def original_integral(group,game_seed):
+            originals=list(models)
+            loaded=[]
+            try:
+                for i in group:
+                    if state["agents"][i]["prune_reductions"]:
+                        m=PPO.load(output/f"pre_prune_{state['agents'][i]['name']}.zip",device="cpu")
+                        loaded.append(m)
+                        originals[i]=m
+                return integral(originals,group,game_seed)
+            finally:
+                for m in loaded:
+                    detach(m)
+        def on_progress(done,total):
+            progress.update(tested=done,games=total)
+            publish()
+        report=loss_audit(lambda group,game_seed:integral(models,group,game_seed),
+                          original_integral,list(combinations(range(count),players)),rng,stop,on_progress)
+        if report is None:
+            return False
+        progress["population_audit"]=report
+        passed=report["accepted"]
+    if passed:
+        if stop.exists():
+            return False
+        for i,agent in enumerate(state["agents"]):
+            if agent["prune_reductions"]:
+                atomic_save(models[i],output/f"model_{agent['name']}.zip")
+                agent["saved_steps"]=models[i].num_timesteps
         progress["stage"]="complete"
         publish()
         return True
     if stop.exists():
         return False
-    # Restore all original policies if their replacements interact badly.
     print("[Pruning] Population gate failed; restoring pre-prune cohort",flush=True)
     progress["stage"]="rollback"
     for i,agent in enumerate(state["agents"]):
-        name=agent["name"]
-        restored=PPO.load(output/f"pre_prune_{name}.zip",device="cpu")
-        if hasattr(models[i],"_logger"):
-            restored.set_logger(models[i].logger)
-        detach(models[i])
-        detach(restored)
-        models[i]=restored
-        channels,features=dimensions(restored)
-        agent.update(channels=channels,features=features,parameters=parameters(restored),
-                     steps=restored.num_timesteps,saved_steps=restored.num_timesteps,prune_status="rolled_back",prune_reductions=0)
-        atomic_save(restored,output/f"model_{name}.zip")
+        if agent["prune_reductions"]:
+            restore_member(models,state,output,i)
     publish()
     if gate():
         progress["stage"]="restored"
