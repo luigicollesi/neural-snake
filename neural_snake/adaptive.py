@@ -43,7 +43,7 @@ class RewardTrend:
         # fruit pickup contributes to BOTH components, not just the net sign.
         loss = -DEATH if died else 0.0
         bonus = max(0.0, float(reward)+loss)
-        if not math.isfinite(bonus):
+        if not math.isfinite(float(reward)):
             raise ValueError("Non-finite match reward")
         self.samples.append((bonus,loss))
         self.matches += 1
@@ -104,7 +104,7 @@ def expand_in_place(model, channels, features, seed):
     candidate=None
     try:
         with torch.random.fork_rng(devices=[]):
-            candidate=resize(model,channels,features,"grow",seed)
+            candidate=resize(model,channels,features,"grow",seed,symmetry_break=True)
             errors=output_errors(model,candidate,seed)
             if not all(math.isfinite(v) and v<=1e-4 for v in errors.values()):
                 raise ValueError(f"Net2Net equivalence failed: {errors}")
@@ -154,6 +154,6 @@ def maybe_expand(model, trend, agent, directory, phase, seed):
         stats=trend.summary()
         writer.writerow([phase,model.num_timesteps,old,agent["parameters"],stats["bonus"],stats["loss"],stats["net"],
                          errors["logits_max_abs"],errors["values_max_abs"]])
-    print(f"[Growth] {agent['name']}: {old} -> {agent['parameters']} parameters; reward trend stalled",flush=True)
+    print(f"[Growth] {agent['name']}: {old} -> {agent['parameters']} parameters; bonus {stats['bonus']:.2f}, loss {stats['loss']:.2f}, net {stats['net']:+.2f}",flush=True)
     trend.reset(model.num_timesteps)
     return True

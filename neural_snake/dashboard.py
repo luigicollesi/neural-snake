@@ -277,8 +277,8 @@ class Dashboard:
         right=ttk.Frame(content)
         right.grid(row=0,column=1,sticky="nsew")
         ttk.Label(right,text="POPULAÇÃO",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(0,5))
-        self.table=ttk.Treeview(right,columns=("model","coverage","wins","draws","validation"),show="headings",height=4,selectmode="none")
-        for key,label,width in (("model","Rede",48),("coverage","Progresso da fase",138),("wins","Vitórias",70),("draws","Integrais",70),("validation","Validação",75)):
+        self.table=ttk.Treeview(right,columns=("model","coverage","wins","draws","validation","net"),show="headings",height=4,selectmode="none")
+        for key,label,width in (("model","Rede / parâm.",90),("coverage","Progresso",105),("wins","Vitórias",60),("draws","Integrais",60),("validation","Validação",65),("net","Saldo",58)):
             self.table.heading(key,text=label)
             self.table.column(key,width=width,minwidth=42,anchor="center",stretch=True)
         self.table.pack(fill="x")
@@ -502,7 +502,7 @@ class Dashboard:
             return
         self.console.configure(state="normal")
         for line in text.splitlines(keepends=True):
-            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]")) else ""
+            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]","[Growth]")) else ""
             self.console.insert("end",line,tag)
         lines=int(self.console.index("end-1c").split(".")[0])
         if lines>LOG_LINES:
@@ -641,6 +641,10 @@ class Dashboard:
                 detail+=f"  •  Rodadas concluídas: {data.get('completed_rounds',0)}/{data['rounds']}"
             if data.get("active_agent"):
                 detail+=f"  •  Rede {data['active_agent']}"
+                active=next((a for a in agents if a["name"]==data["active_agent"]),{})
+                trend=active.get("reward_trend") or {}
+                if active.get("trend_matches"):
+                    detail+=f"  •  Bônus +{trend['bonus']:.2f} / perdas −{trend['loss']:.2f} ({active['trend_matches']} partidas)"
             self.detail.set(detail)
         qualified=sum(a["status"]=="qualified" for a in agents)
         matches=sum(a["matches"] for a in agents)+sum(a["self_matches"] for a in agents)//data["players"]
@@ -662,9 +666,14 @@ class Dashboard:
             report=self.reports.get(a["name"],{})
             validation=report.get("win_rate")
             coverage=member_progress(self.population_data or {},a)
-            vals=(a["name"],coverage,f"{a.get('wins',0)/n:.1%}" if n else "—",
+            phase=(self.population_data or {}).get("phase")
+            win_rate=a.get("qualifying_win_rate") if phase in ("preparation","initialization","qualification") or not n else a.get("wins",0)/n
+            name=a["name"]+(f" · {compact_count(a['parameters'])}" if a.get("parameters") else "")
+            trend=a.get("reward_trend") or {}
+            vals=(name,coverage,f"{win_rate:.1%}" if win_rate is not None else "—",
                   f"{a.get('full_draws',0)/n:.1%}" if n else "—",
-                  f"{validation:.1%}" if validation is not None else "—")
+                  f"{validation:.1%}" if validation is not None else "—",
+                  f"{trend['net']:+.2f}" if a.get("trend_matches") else "—")
             if self.table.exists(a["name"]):
                 self.table.item(a["name"],values=vals,tags=(str(i),))
             else:

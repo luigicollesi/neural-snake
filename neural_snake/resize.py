@@ -34,20 +34,27 @@ def select(layer, count, mode, rng):
     return torch.topk(scores, count).indices.sort().values
 
 
-def mapped_inputs(weight, indices, mode):
+def mapped_inputs(weight, indices, mode, noise_rng=None):
     result = weight.index_select(1, indices)
     if mode == "grow":
         counts = torch.bincount(indices, minlength=weight.shape[1])
-        result = result / counts[indices].reshape(1, -1, *([1]*(weight.ndim-2)))
+        scale = counts[indices].reshape(1, -1, *([1]*(weight.ndim-2)))
+        result = result / scale
+        if noise_rng is not None:
+            # Balanced perturbations across duplicates break gradient symmetry
+            # while preserving the sum of outgoing weights for identical inputs.
+            noise = torch.randn(result.shape, generator=noise_rng, dtype=result.dtype)
+            sums = torch.zeros_like(weight).index_add_(1,indices,noise)
+            result = result + 1e-4*(noise-sums.index_select(1,indices)/scale)
     return result
 
 
-def copy_layer(old, new, incoming, outgoing, mode):
-    new.weight.copy_(mapped_inputs(old.weight, incoming, mode).index_select(0, outgoing))
+def copy_layer(old, new, incoming, outgoing, mode, noise_rng=None):
+    new.weight.copy_(mapped_inputs(old.weight, incoming, mode, noise_rng).index_select(0, outgoing))
     new.bias.copy_(old.bias.index_select(0, outgoing))
 
 
-def resize(source, channels, features, mode, seed=42):
+def resize(source, channels, features, mode, seed=42, symmetry_break=False):
     """Return a new model; the source checkpoint and optimizer are untouched."""
     if mode not in ("grow", "prune") or not channels or min(channels) < 1 or features < 1:
         raise ValueError("Invalid resize specification")
@@ -75,11 +82,12 @@ def resize(source, channels, features, mode, seed=42):
                 policy_kwargs=policy_kwargs(channels, features))
     old, new = source.policy.features_extractor, model.policy.features_extractor
     rng = torch.Generator().manual_seed(seed)
+    noise_rng = torch.Generator().manual_seed(seed+1) if symmetry_break else None
     incoming = torch.arange(source.observation_space.shape[0])
     with torch.no_grad():
         for i, (a, b) in enumerate(zip(convs(old), convs(new))):
             outgoing = select(a, channels[i], mode, rng)
-            copy_layer(a, b, incoming, outgoing, mode)
+            copy_layer(a, b, incoming, outgoing, mode, noise_rng)
             incoming = outgoing
         # ReLU outputs are nonnegative, so a Dirac convolution is an identity.
         for layer in convs(new)[depth:]:
@@ -88,10 +96,10 @@ def resize(source, channels, features, mode, seed=42):
         area = source.observation_space.shape[1] * source.observation_space.shape[2]
         flat = (incoming[:, None] * area + torch.arange(area)).flatten()
         outgoing = select(old.projection[0], features, mode, rng)
-        copy_layer(old.projection[0], new.projection[0], flat, outgoing, mode)
+        copy_layer(old.projection[0], new.projection[0], flat, outgoing, mode, noise_rng)
         for a, b in ((source.policy.action_net, model.policy.action_net),
                      (source.policy.value_net, model.policy.value_net)):
-            b.weight.copy_(mapped_inputs(a.weight, outgoing, mode))
+            b.weight.copy_(mapped_inputs(a.weight, outgoing, mode, noise_rng))
             b.bias.copy_(a.bias)
     model.num_timesteps = source.num_timesteps
     return model
@@ -100,7 +108,10 @@ def resize(source, channels, features, mode, seed=42):
 @torch.no_grad()
 def output_errors(source, candidate, seed=42):
     env = SnakeEnv()
-    real = np.stack([env.reset(seed=seed+i)[0] for i in range(32)])
+    try:
+        real = np.stack([env.reset(seed=seed+i)[0] for i in range(32)])
+    finally:
+        env.close()
     x = torch.cat((torch.from_numpy(real),
                    torch.rand(32, *source.observation_space.shape,
                               generator=torch.Generator().manual_seed(seed))))
