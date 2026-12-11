@@ -68,8 +68,10 @@ class SnakeEnv(gym.Env):
             if opponent is not None and self.game.snakes[i].alive:
                 if hasattr(opponent, 'move_game'):
                     if i not in self.started_opponents:
-                        opponent.start_game(self.game, i, self.game_id)
+                        # Track before calling /start: a remote server may allocate
+                        # game state and then fail to return its acknowledgement.
                         self.started_opponents[i] = opponent
+                        opponent.start_game(self.game, i, self.game_id)
                     actions.append(int(opponent.move_game(self.game, i, self.game_id)))
                 else:
                     actions.append(int(opponent(observe(self.game, i))))
@@ -85,11 +87,25 @@ class SnakeEnv(gym.Env):
         if self.track_board and (terminated or truncated):
             from .telemetry import snapshot
             info["terminal_board"] = snapshot(self.game)
-        for i in list(self.started_opponents):
-            if terminated or truncated or not self.game.snakes[i].alive:
-                self.started_opponents.pop(i).end_game(self.game, i, self.game_id)
+        self.end_opponents([i for i in self.started_opponents
+                            if terminated or truncated or not self.game.snakes[i].alive])
         return observe(self.game, 0), reward, terminated, truncated, info
 
+    def end_opponents(self, indices):
+        errors = []
+        for i in indices:
+            opponent = self.started_opponents.pop(i, None)
+            if opponent is None:
+                continue
+            try:
+                opponent.end_game(self.game, i, self.game_id)
+            except Exception as exc:
+                errors.append(exc)
+        if errors:
+            # A failed /end must not prevent every other server from cleaning up.
+            for error in errors[1:]:
+                errors[0].add_note(f"Additional opponent cleanup failure: {error}")
+            raise errors[0]
+
     def close(self):
-        for i in list(self.started_opponents):
-            self.started_opponents.pop(i).end_game(self.game, i, self.game_id)
+        self.end_opponents(list(self.started_opponents))

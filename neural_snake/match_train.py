@@ -66,22 +66,29 @@ def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interva
     checkpoint = UpdatedCheckpoint(output / "checkpoints", interval=checkpoint_interval)
     _, callback = model._setup_learn(1, callback=[checkpoint, monitor],
                                     reset_num_timesteps=False, tb_log_name="match")
-    callback.on_training_start(locals(), globals())
-    reason = None
-    while not goal.reason:
-        try:
-            callback.on_rollout_start()
-        except StopAtBoundary:
-            reason = "manual_stop"
-            break
-        collect(model, env, callback, goal, capacity)
-        # Neural Snake uses constant learning-rate and clip schedules.
-        model._current_progress_remaining = 1.0
-        model.train()
-        monitor.completed_steps = model.num_timesteps
-        monitor.publish(force=True)
-    callback.on_training_end()
-    return goal.reason or reason
+    try:
+        callback.on_training_start(locals(), globals())
+        reason = None
+        while not goal.reason:
+            try:
+                callback.on_rollout_start()
+            except StopAtBoundary:
+                reason = "manual_stop"
+                break
+            collect(model, env, callback, goal, capacity)
+            # Neural Snake uses constant learning-rate and clip schedules.
+            model._current_progress_remaining = 1.0
+            model.train()
+            monitor.completed_steps = model.num_timesteps
+            monitor.publish(force=True)
+        callback.on_training_end()
+        return goal.reason or reason
+    finally:
+        # SB3 callbacks retain locals, including models, envs and one another.
+        # Release the references, without calling checkpoint hooks on a failed update.
+        for item in (callback, checkpoint, monitor):
+            item.locals = {}
+            item.globals = {}
 
 
 def validation_report(results, total, paths):
@@ -105,9 +112,11 @@ def validate(model, pool, paths, players, rounds, seed, output, stop_path=None):
             break
         torch.manual_seed(seed+i)
         env = SnakeEnv(players=players, opponent_pool=pool, fixed_lineup=lineup)
-        result = play_episode(model, env, seed+i)
+        try:
+            result = play_episode(model, env, seed+i)
+        finally:
+            env.close()
         results.append(dict(opponents=[str(paths[j]) for j in lineup], **result))
-        env.close()
         write_json(output/"validation.json", validation_report(results, len(lineups), paths))
     report = validation_report(results, len(lineups), paths)
     write_json(output/"validation.json", report)
@@ -146,9 +155,9 @@ def run_matches(args,services):
     env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=pool,
                                        rotation=rotation, track_board=True),
                        n_envs=1, seed=args.seed)
-    model = create_model(env, args.channels, args.features, args.seed, args.resume)
-    monitor = Telemetry(args.output, None, goal=goal, opponent_names=[opponent_name(p) for p in args.opponent])
     try:
+        model = create_model(env, args.channels, args.features, args.seed, args.resume)
+        monitor = Telemetry(args.output, None, goal=goal, opponent_names=[opponent_name(p) for p in args.opponent])
         reason = train_matches(model, monitor, goal, args.output)
     finally:
         env.close()

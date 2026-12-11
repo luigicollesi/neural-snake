@@ -82,4 +82,8 @@ def update_round(models, buffers):
         model.rollout_buffer = buffer
         model.num_timesteps += buffer.buffer_size
         model._current_progress_remaining = 1.0
-        model.train()
+        try:
+            model.train()
+        finally:
+            # PPO is on-policy: this batch will never be used again.
+            model.rollout_buffer = None

@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -76,7 +77,7 @@ class OpponentManager:
         if not shutil.which(str(args[0])) and not Path(args[0]).is_file():
             raise RuntimeError(f"Missing executable: {args[0]}. Install the required tool first.")
         print("Opponent setup:", " ".join(map(str,args)), flush=True)
-        proc = subprocess.Popen(args,cwd=cwd)
+        proc = subprocess.Popen(args,cwd=cwd,start_new_session=os.name=="posix")
         try:
             deadline = monotonic()+timeout
             while proc.poll() is None:
@@ -91,18 +92,42 @@ class OpponentManager:
 
     @staticmethod
     def stop_process(proc):
-        if proc.poll() is None:
-            proc.terminate()
+        if proc.poll() is not None:
+            proc.wait()
+            return
+        if os.name=="posix":
+            # Cargo/Git can spawn compiler or transport children. Terminate the
+            # private process group, never the dashboard's own group.
+            try:
+                os.killpg(proc.pid,signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                pass
+            finally:
+                # Children may outlive a parent that already handled SIGTERM.
+                try:
+                    os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 proc.wait()
+        else:
+            # Windows: taskkill handles descendants of our still-running process.
+            try:
+                subprocess.run(["taskkill","/PID",str(proc.pid),"/T","/F"],
+                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+            except (OSError,subprocess.TimeoutExpired):
+                pass
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
 
     @staticmethod
     def remove_container(name):
         try:
-            result=subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,
+            result=subprocess.run(["docker","rm","-f","-v",name],stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE,timeout=20,text=True)
             if result.returncode and "No such container" not in result.stderr:
                 print(f"Could not remove {name}: {result.stderr}",flush=True)
@@ -138,6 +163,7 @@ class OpponentManager:
             with (self.output/f"{slug}.log").open("w",encoding="utf-8") as log:
                 proc=subprocess.Popen([str(binary),"--host",f"127.0.0.1:{port}"],cwd=path,
                                       stdout=log,stderr=subprocess.STDOUT,
+                                      start_new_session=os.name=="posix",
                                       env={**os.environ,"RUST_LOG":"error"})
             self.stack.callback(self.stop_process,proc)
         else:
@@ -202,8 +228,14 @@ class OpponentManager:
         bot.check()
         game=Game(players=self.players,seed=0)
         game_id=str(uuid4())
-        bot.start_game(game,1,game_id)
         try:
+            bot.start_game(game,1,game_id)
             bot.move_game(game,1,game_id)
-        finally:
+        except BaseException as exc:
+            try:
+                bot.end_game(game,1,game_id)
+            except Exception as cleanup:
+                exc.add_note(f"Preflight cleanup failed: {cleanup}")
+            raise
+        else:
             bot.end_game(game,1,game_id)

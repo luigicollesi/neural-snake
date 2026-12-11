@@ -1,6 +1,7 @@
 """Local population qualification, self-play and frozen verification."""
 import argparse
 import csv
+from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
 
@@ -24,9 +25,9 @@ def agent_name(i):
 
 
 def run(args):
-    with OpponentManager(args.output,args.players) as services:
+    with OpponentManager(args.output,args.players) as services, ExitStack() as environments:
         try:
-            return run_population(args,services)
+            return run_population(args,services,environments)
         except StartupCancelled:
             print("Opponent startup cancelled",flush=True)
             state_path=args.output/"population.json"
@@ -37,7 +38,20 @@ def run(args):
                 write_json(state_path,state)
 
 
-def run_population(args,services):
+def release_qualification(model):
+    """Remove a finished member's training-only references before self-play."""
+    env = model.get_env()
+    try:
+        if env is not None:
+            env.close()
+    finally:
+        model.env = None
+        model.rollout_buffer = None
+        model._last_obs = None
+        model._last_episode_starts = None
+
+
+def run_population(args,services,environments):
     output = args.output
     output.mkdir(parents=True, exist_ok=True)
     if (output/"population.json").exists() or any(output.glob("model_*.zip")):
@@ -73,7 +87,15 @@ def run_population(args,services):
         env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=training,
                            rotation=Rotation(len(training),args.players-1),track_board=True),
                            n_envs=1,seed=args.seed+i)
-        models.append(create_model(env,args.channels,args.features,args.seed+i))
+        try:
+            model = create_model(env,args.channels,args.features,args.seed+i)
+        except BaseException:
+            if env is not None:
+                env.close()
+            raise
+        models.append(model)
+        environments.callback(release_qualification,model)
+    del env
     publish()
     # Save initial population so a safe early stop still exports every member.
     save_models()
@@ -94,7 +116,8 @@ def run_population(args,services):
         try:
             reason = train_matches(model,monitor,goal,directory)
         finally:
-            model.get_env().close()
+            release_qualification(model)
+        del monitor
         atomic_save(model,output/f"model_{agent_name(i)}.zip")
         agent["saved_steps"]=model.num_timesteps
         agent["status"] = "qualified" if reason=="all_opponents_beaten" else reason
@@ -106,6 +129,7 @@ def run_population(args,services):
         finish("qualification_incomplete")
         return
 
+    training.clear()
     services.close()
     state["active_agent"] = None
     state["phase"] = "self_play"
@@ -147,7 +171,11 @@ def run_population(args,services):
                 seed+=1
                 results.append(result)
                 buffers.update(trajectories)
-            update_round(models,buffers)
+            try:
+                update_round(models,buffers)
+            finally:
+                buffers.clear()
+                trajectories.clear()
             for result in results:
                 cycle_full &= result["full_board_draw"]
                 for i in result["group"]:
