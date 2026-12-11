@@ -18,8 +18,9 @@ TEXT = "#e8f0f7"
 MUTED = "#9baec0"
 ACCENT = "#52d8a0"
 COLORS = ("#52d8a0","#60a5fa","#f5c76b","#c4a0ff","#f28db1","#5ed6e4","#f59f72","#a9c86f")
-PHASES = ("preparation","initialization","qualification","self_play","verification","validation","completed")
-PHASE_NAMES = ("Adversários","Redes","Qualificação","Self-Play","Verificação","Validação","Concluído")
+PHASES = ("preparation","initialization","qualification","self_play","verification","pruning","validation","completed")
+PHASE_NAMES = ("Adversários","Redes","Qualificação","Self-Play","Verificação","Poda","Validação","Concluído")
+PRUNE_NAMES={"search":"Buscando menor arquitetura","screen":"Triagem de candidatos","fine_tune":"Ajuste fino PPO","audit":"Comparação pareada","population_check":"Verificação da população","rollback":"Restaurando população","complete":"Concluída","restored":"Original restaurada"}
 SETUP_NAMES = {"source":"Localizando código-fonte","build":"Preparando compilação / cache","launch":"Iniciando serviço","api":"Verificando API","preflight":"Testando partida","load":"Carregando checkpoint","ready":"Pronto"}
 LOG_LIMIT = 32768
 LOG_LINES = 240
@@ -114,6 +115,9 @@ def phase_progress(data, reports):
     if phase=="verification":
         v=data.get("verification") or {}
         return v.get("passed",0),v.get("total",0),"Empates integrais verificados"
+    if phase=="pruning":
+        p=data.get("pruning") or {}
+        return p.get("done",0)+int(p.get("stage") in ("complete","restored")),len(agents)+1,"Redes revisadas + verificação coletiva"
     if phase=="validation":
         progress=data.get("validation_progress") or {}
         if progress:
@@ -141,6 +145,17 @@ def member_progress(data,agent):
     if phase=="self_play":
         done=agent.get("cycle_integrals",0)
         return f"{100*done/max(1,data['rounds']):.0f}% · integral"
+    if phase=="pruning":
+        status=agent.get("prune_status","pending")
+        if status=="pending":
+            return "Aguardando"
+        if status=="unchanged":
+            return "Sem redução"
+        if status=="rolled_back":
+            return "Restaurada"
+        base=agent.get("prune_original_parameters",0)
+        reduction=100*(1-agent.get("parameters",base)/base) if base else 0
+        return f"−{reduction:.0f}% · "+("pronta" if status=="finished" else "poda")
     if phase in ("verification","validation_setup"):
         return "Qualificada"
     if phase=="validation":
@@ -238,7 +253,7 @@ class Dashboard:
         for i,name in enumerate(PHASE_NAMES):
             strip.columnconfigure(i,weight=1,uniform="phase")
             label=tk.Label(strip,text=f"{i+1:02d}  {name}",bg=PANEL,fg=MUTED,
-                           font=("TkDefaultFont",10,"bold"),padx=8,pady=11,anchor="w")
+                           font=("TkDefaultFont",9,"bold"),padx=5,pady=11,anchor="w")
             label.grid(row=0,column=i,sticky="ew",padx=(0,4))
             self.phase_labels.append(label)
         self.status=tk.StringVar(value="Pronto para iniciar")
@@ -502,7 +517,7 @@ class Dashboard:
             return
         self.console.configure(state="normal")
         for line in text.splitlines(keepends=True):
-            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]","[Growth]")) else ""
+            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]","[Growth]","[Pruning]")) else ""
             self.console.insert("end",line,tag)
         lines=int(self.console.index("end-1c").split(".")[0])
         if lines>LOG_LINES:
@@ -637,6 +652,11 @@ class Dashboard:
                 detail+=f"  •  {setup.get('ready',0)}/{setup.get('count',0)} adversários prontos"
                 if setup.get("current"):
                     detail+=f"  •  {setup['current']} — {SETUP_NAMES.get(setup.get('stage'),'Preparando')}"
+            if phase=="pruning":
+                p=data.get("pruning") or {}
+                detail+=f"  •  {PRUNE_NAMES.get(p.get('stage'),'Poda')} · tentativa {p.get('attempt',0)}"
+                if p.get("games"):
+                    detail+=f" · {p.get('tested',0)}/{p['games']} testes"
             if phase=="self_play":
                 detail+=f"  •  Rodadas concluídas: {data.get('completed_rounds',0)}/{data['rounds']}"
             if data.get("active_agent"):
@@ -750,6 +770,8 @@ class Dashboard:
                 label="Self-Play"
             elif phase=="verification":
                 label="Verificação"
+            elif phase=="pruning":
+                label={"pending":"Aguardando","search":"Em poda","finished":"Compactada","unchanged":"Preservada","rolled_back":"Restaurada"}.get(agent.get("prune_status"),"Poda")
             elif phase=="validation":
                 label="Validação" if data.get("active_agent")==name else "Aguardando"
             elif phase=="completed":
@@ -793,7 +815,7 @@ class Dashboard:
                             pad=cell*.08
                             canvas.create_rectangle(a+pad,b+pad,a+cell-pad,b+cell-pad,fill=shade,
                                 outline=TEXT if k==0 and seat==clip["seat"] else "")
-                event_phase={"qualification":"Qualificação","self_play":"Self-Play","verification":"Verificação","validation":"Validação"}.get(clip["phase"],clip["phase"])
+                event_phase={"qualification":"Qualificação","self_play":"Self-Play","verification":"Verificação","pruning":"Poda","validation":"Validação"}.get(clip["phase"],clip["phase"])
                 canvas.create_text(x0+bw/2,y0+bh-36,text=f"{event_phase} · turno {board['turn']}",fill=MUTED,font=("TkDefaultFont",8))
             else:
                 canvas.create_text(x0+bw/2,y0+bh/2,text="Aguardando\neventos reais",fill=MUTED,justify="center")

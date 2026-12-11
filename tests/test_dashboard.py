@@ -135,3 +135,13 @@ def test_console_reads_only_new_bytes_and_caps_backlog(tmp_path):
     assert len(text)<250
     path.write_text("new\n")
     assert dashboard.read_log_chunk(path,end)[1]=="new\n"
+
+
+def test_pruning_progress_is_not_compression_target():
+    data=dict(phase="pruning",agents=[dict(status="qualified") for _ in range(4)],
+              pruning=dict(done=4,stage="population_check"))
+    assert dashboard.phase_progress(data,{})[:2]==(4,5)
+    data["pruning"]["stage"]="complete"
+    assert dashboard.phase_progress(data,{})[:2]==(5,5)
+    agent=dict(prune_status="finished",prune_original_parameters=100,parameters=75)
+    assert dashboard.member_progress(data,agent)=="−25% · pronta"

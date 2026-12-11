@@ -62,7 +62,9 @@ def fine_tune(candidate, peers, index, players, seed, stop):
     pool=[lambda obs,m=m: m.predict(obs,deterministic=True)[0]
           for j,m in enumerate(peers) if j!=index]
     env=SnakeEnv(players=players,opponent_pool=pool,rotation=Rotation(len(pool),players-1))
-    detach(candidate)
+    previous=candidate.get_env()
+    if previous is not None:
+        previous.close()
     try:
         candidate.set_env(env)
         candidate.set_random_seed(seed)
@@ -191,6 +193,8 @@ def prune_population(models,state,output,publish,stop,seed,observer_factory=None
                         writer.writerow([progress["attempt"],old,new,str(channels),features,report["tested"],
                                          report.get("lower_bound",""),report["accepted"],report.get("reason","audit")])
                     if report["accepted"]:
+                        if hasattr(models[i],"_logger"):
+                            candidate.set_logger(models[i].logger)
                         atomic_save(candidate,output/f"model_{name}.zip")
                         models[i]=candidate
                         agent.update(channels=channels,features=features,parameters=new,
@@ -215,17 +219,19 @@ def prune_population(models,state,output,publish,stop,seed,observer_factory=None
     state["active_agent"]=None
     progress.update(stage="population_check",tested=0,games=2*state["rounds"])
     publish()
+    gate_games=[(arena,group,rng.randrange(2**63))
+                for pair in schedule(players,rng.randrange(2**63))
+                for arena,group in enumerate(pair)]
     def gate():
         progress["tested"]=0
-        for pair in schedule(players,rng.randrange(2**63)):
-            for arena,group in enumerate(pair):
-                if stop.exists():
-                    return False
-                observer=observer_factory(arena,group) if observer_factory else None
-                if not integral(models,group,rng.randrange(2**63),observer):
-                    return False
-                progress["tested"]+=1
-                publish()
+        for arena,group,game_seed in gate_games:
+            if stop.exists():
+                return False
+            observer=observer_factory(arena,group) if observer_factory else None
+            if not integral(models,group,game_seed,observer):
+                return False
+            progress["tested"]+=1
+            publish()
         return True
     if gate():
         progress["stage"]="complete"
@@ -239,12 +245,17 @@ def prune_population(models,state,output,publish,stop,seed,observer_factory=None
     for i,agent in enumerate(state["agents"]):
         name=agent["name"]
         restored=PPO.load(output/f"pre_prune_{name}.zip",device="cpu")
-        restored.set_logger(models[i].logger if hasattr(models[i],"_logger") else models[0].logger)
+        if hasattr(models[i],"_logger"):
+            restored.set_logger(models[i].logger)
         detach(models[i])
         models[i]=restored
         channels,features=dimensions(restored)
         agent.update(channels=channels,features=features,parameters=parameters(restored),
-                     steps=restored.num_timesteps,saved_steps=restored.num_timesteps,prune_status="rolled_back")
+                     steps=restored.num_timesteps,saved_steps=restored.num_timesteps,prune_status="rolled_back",prune_reductions=0)
         atomic_save(restored,output/f"model_{name}.zip")
     publish()
-    return gate()
+    if gate():
+        progress["stage"]="restored"
+        publish()
+        return True
+    return False
