@@ -25,3 +25,4 @@ jobs:
       - run: python -m neural_snake.export runs/pruned/model.zip runs/actor.pt
       - run: python -m neural_snake.train --steps 256 --envs 1 --telemetry --output runs/telemetry
       - run: python -c "import json; from pathlib import Path; p=Path('runs/telemetry'); assert json.loads((p/'live.json').read_text())['status']=='completed'; assert (p/'model.zip').is_file(); assert (p/'history.csv').is_file(); assert (p/'replay.json').is_file()"
+      - run: python -m compileall -q neural_snake

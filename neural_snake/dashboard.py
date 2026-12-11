@@ -205,7 +205,9 @@ class Dashboard:
                     self.detail.set(f"Coverage {data.get('covered',0)}/{data.get('opponent_count',0)}  |  Consecutive wins {data.get('streak',0)}  |  Current opponents: {data.get('lineup','')}")
                     validation = read_json(self.directory/"validation.json")
                     if validation:
-                        self.detail.set(f"Validation {validation['completed']}/{validation['total']} matches  |  Wins {validation['wins']}  |  Results in validation.json")
+                        reason = {"match_limit": "Match cap reached", "all_opponents_beaten": "All training opponents beaten consecutively"}.get(data.get("stop_reason"), "Training ended")
+                        breakdown = "  |  ".join(f"{Path(p).parent.name}/{Path(p).name}: {r['wins']}/{r['games']}" for p,r in validation["by_opponent"].items())
+                        self.detail.set(f"{reason}  •  Validation {validation['completed']}/{validation['total']} matches  |  Wins {validation['wins']}\n{breakdown}")
                         self.progress["value"] = 100*validation["completed"]/validation["total"]
                     rate = data["win_rate"]
                     reward = data["mean_reward"]
@@ -216,6 +218,9 @@ class Dashboard:
                         f"Matches {data['episodes']:,}  |  "
                         f"Win (last {data['window']}) {rate:.1%}  |  Reward {reward:+.2f}"
                         if rate is not None else f"Steps {steps:,}  |  waiting for completed matches")
+                    if data.get("status") == "validating" and not validation:
+                        reason = {"match_limit": "Match cap reached", "all_opponents_beaten": "All training opponents beaten consecutively"}.get(data.get("stop_reason"), "Training ended")
+                        self.detail.set(reason + " — starting held-out validation")
                     if self.process and not (self.directory/"stop.request").exists():
                         self.status.set(f"{data['status'].capitalize()}  •  {data['parameters']:,} parameters  •  {data['elapsed_seconds']:.0f}s")
                 replay = read_json(self.directory / "replay.json")

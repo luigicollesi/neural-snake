@@ -161,7 +161,7 @@ def main():
                         features_extractor_kwargs=dict(channels=tuple(args.channels),
                                                        features_dim=args.features),
                         normalize_images=False, net_arch=dict(pi=[], vf=[])))
-    monitor = Telemetry(args.output, None, goal=goal, opponent_names=[p.name for p in args.opponent])
+    monitor = Telemetry(args.output, None, goal=goal, opponent_names=[f"{p.parent.name}/{p.name}" for p in args.opponent])
     reason = train_matches(model, monitor, goal, args.output)
     atomic_save(model, args.output/"model.zip")
     manifest = dict(steps=model.num_timesteps, matches=goal.matches, match_limit=goal.limit,

@@ -32,3 +32,18 @@ def test_validation_does_not_train(tmp_path):
     assert report["complete"] and report["completed"] == 2
     assert model.num_timesteps == 0
     assert all(torch.equal(v, model.policy.state_dict()[k]) for k,v in before.items())
+
+
+def test_royale_cap_and_rotation(tmp_path):
+    torch.set_num_threads(1)
+    pool = [lambda obs: 0 for _ in range(6)]
+    goal = MatchGoal(6, 2)
+    env = make_vec_env(lambda: SnakeEnv(players=4, max_turns=1, track_board=True,
+                                       opponent_pool=pool, rotation=Rotation(6,3)), n_envs=1)
+    model = PPO("MlpPolicy", env, n_steps=8, batch_size=8, n_epochs=1, device="cpu", seed=2)
+    monitor = Telemetry(tmp_path, None, goal=goal)
+    reason = train_matches(model, monitor, goal, tmp_path, capacity=8)
+    assert reason in ("match_limit", "all_opponents_beaten")
+    assert goal.matches == model.num_timesteps == monitor.episodes == 2
+    assert model._n_updates == 1
+    env.close()
