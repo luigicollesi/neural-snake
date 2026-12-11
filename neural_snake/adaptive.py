@@ -1,0 +1,159 @@
+"""Individual growth from unmodified per-match rewards, at PPO update boundaries."""
+from collections import deque
+import csv
+import math
+import random
+
+import numpy as np
+import torch
+
+from .checkpoint import atomic_save
+from .game import DEATH
+from .resize import dimensions, output_errors, resize, parameters
+
+WINDOW = 100
+MIN_STEPS = 4096
+MAX_PARAMETERS = 4_000_000
+MIN_NET_GAIN = .25
+MIN_BONUS_GAIN = .10
+MIN_LOSS_REDUCTION = .25
+
+
+def parameter_count(channels, features):
+    incoming, total = 13, 0
+    for width in channels:
+        total += width*(9*incoming+1)
+        incoming = width
+    return total + features*(225*incoming+1) + 5*(features+1)
+
+
+class RewardTrend:
+    """Three non-overlapping windows, aligned to complete opponent rotations."""
+    def __init__(self, period=1, window=WINDOW, min_steps=MIN_STEPS):
+        self.window = math.ceil(window/period)*period
+        self.min_steps = min_steps
+        self.samples = deque(maxlen=3*self.window)
+        self.matches = 0
+        self.checked = 0
+        self.since_steps = 0
+        self.blocked = False
+
+    def record(self, reward, died):
+        # The only negative component is the original death penalty. A fatal
+        # fruit pickup contributes to BOTH components, not just the net sign.
+        loss = -DEATH if died else 0.0
+        bonus = max(0.0, float(reward)+loss)
+        if not math.isfinite(bonus):
+            raise ValueError("Non-finite match reward")
+        self.samples.append((bonus,loss))
+        self.matches += 1
+
+    @staticmethod
+    def mean(rows):
+        n=len(rows)
+        if not n:
+            return dict(bonus=0.0,loss=0.0,net=0.0)
+        bonus=sum(x[0] for x in rows)/n
+        loss=sum(x[1] for x in rows)/n
+        return dict(bonus=bonus,loss=loss,net=bonus-loss)
+
+    def summary(self):
+        return self.mean(list(self.samples)[-self.window:])
+
+    def stalled(self, steps):
+        if self.blocked or len(self.samples)<3*self.window or steps-self.since_steps<self.min_steps:
+            return False
+        if self.matches-self.checked<self.window:
+            return False
+        self.checked=self.matches
+        rows=list(self.samples)
+        a,b,c=(self.mean(rows[i:i+self.window]) for i in range(0,len(rows),self.window))
+        def slow(old,new):
+            return (new["net"]-old["net"]<MIN_NET_GAIN and
+                    new["bonus"]-old["bonus"]<MIN_BONUS_GAIN and
+                    old["loss"]-new["loss"]<MIN_LOSS_REDUCTION)
+        return slow(a,b) and slow(b,c)
+
+    def reset(self, steps):
+        self.samples.clear()
+        self.matches=self.checked=0
+        self.since_steps=steps
+        self.blocked=False
+
+
+def next_architecture(model, expansions):
+    channels,features=dimensions(model)
+    if (expansions+1)%3==0:
+        channels=[*channels,channels[-1]]
+    else:
+        channels=[max(w+1,math.ceil(w*1.25)) for w in channels]
+        features=max(features+1,math.ceil(features*1.25))
+    if parameter_count(channels,features)>MAX_PARAMETERS:
+        return None
+    return channels,features
+
+
+def expand_in_place(model, channels, features, seed):
+    """Replace only policy+architecture, retaining env, callbacks, RNG and rollout state.
+
+    Called after training an entire on-policy batch, before collecting the next.
+    The optimizer must be recreated for the new tensor shapes.
+    """
+    py_state=random.getstate()
+    np_state=np.random.get_state()
+    candidate=None
+    try:
+        with torch.random.fork_rng(devices=[]):
+            candidate=resize(model,channels,features,"grow",seed)
+            errors=output_errors(model,candidate,seed)
+            if not all(math.isfinite(v) and v<=1e-4 for v in errors.values()):
+                raise ValueError(f"Net2Net equivalence failed: {errors}")
+            # Keep the original algorithm object: callback.model and the
+            # active external-game ID/rotation remain valid.
+            model.policy=candidate.policy
+            model.policy_kwargs=candidate.policy_kwargs
+            model.rollout_buffer=None
+            return errors
+    finally:
+        random.setstate(py_state)
+        np.random.set_state(np_state)
+        if candidate is not None and candidate.get_env() is not None:
+            candidate.get_env().close()
+
+
+def maybe_expand(model, trend, agent, directory, phase, seed):
+    agent.update(reward_trend=trend.summary(),trend_matches=min(len(trend.samples),trend.window))
+    if not trend.stalled(model.num_timesteps):
+        return False
+    target=next_architecture(model,agent.get("expansions",0))
+    if target is None:
+        trend.blocked=True
+        agent["growth_status"]="resource_guard"
+        print(f"[Growth] {agent['name']}: parameter safety guard reached; learning continues",flush=True)
+        return False
+    old=parameters(model)
+    # One bounded pre-growth backup per member, never an unbounded collection.
+    atomic_save(model,directory/"pre_growth.zip")
+    try:
+        errors=expand_in_place(model,*target,seed)
+    except ValueError as exc:
+        trend.blocked=True
+        agent["growth_status"]="equivalence_failed"
+        print(f"[Growth] {agent['name']}: rejected: {exc}; original policy retained",flush=True)
+        return False
+    channels,features=target
+    agent.update(channels=channels,features=features,parameters=parameters(model),
+                 expansions=agent.get("expansions",0)+1,growth_status="expanded")
+    atomic_save(model,directory.parent/f"model_{agent['name']}.zip")
+    agent["saved_steps"]=model.num_timesteps
+    path=directory/"growth.csv"
+    with path.open("a",newline="",encoding="utf-8") as stream:
+        writer=csv.writer(stream)
+        if stream.tell()==0:
+            writer.writerow(["phase","steps","old_parameters","new_parameters","bonus","loss","net","logits_error","value_error"])
+        stats=trend.summary()
+        writer.writerow([phase,model.num_timesteps,old,agent["parameters"],stats["bonus"],stats["loss"],stats["net"],
+                         errors["logits_max_abs"],errors["values_max_abs"]])
+    print(f"[Growth] {agent['name']}: {old} -> {agent['parameters']} parameters; reward trend stalled",flush=True)
+    trend.reset(model.num_timesteps)
+    return True

@@ -1,6 +1,7 @@
 """Local population qualification, self-play and frozen verification."""
 import argparse
 import csv
+from math import gcd
 from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
@@ -19,6 +20,7 @@ from .self_play import play_match, update_round
 from .telemetry import Telemetry, snapshot, write_json
 from .tournament import schedule
 from .highlights import Highlights, MatchHighlights
+from .adaptive import RewardTrend, maybe_expand, parameter_count
 
 
 def agent_name(i):
@@ -66,7 +68,9 @@ def run_population(args,services,environments):
     highlights = Highlights(output,[agent_name(i) for i in range(count)])
     state = dict(phase="preparation", players=args.players, seed=args.seed,
                  agents=[dict(name=agent_name(i),status="pending",matches=0,covered=0,
-                              wins=0,draws=0,deaths=0,full_draws=0,self_matches=0,reward=0.0,steps=0,saved_steps=0)
+                              wins=0,draws=0,deaths=0,full_draws=0,self_matches=0,reward=0.0,steps=0,saved_steps=0,
+                              channels=list(args.channels),features=args.features,parameters=parameter_count(args.channels,args.features),
+                              expansions=0,reward_trend={},trend_matches=0)
                          for i in range(count)], opponent_count=len(args.opponent),
                  cycle=0,round=0,completed_rounds=0,cycle_integrals=0,rounds=len(schedule(args.players)), arenas=[None,None],
                  setup=None,initialized=0,validation_progress={},
@@ -212,6 +216,9 @@ def run_population(args,services,environments):
                                  r["turns"],r["occupancy"],r["full_board_draw"]])
     # Seeds are independent from the qualification and held-out validation ranges.
     seed = args.seed+2**32
+    trends=[RewardTrend(period=state["rounds"]) for _ in models]
+    for trend,model in zip(trends,models):
+        trend.reset(model.num_timesteps)
     last_round_log=float("-inf")
     while not stop.exists():
         state["cycle"] += 1
@@ -252,6 +259,8 @@ def run_population(args,services,environments):
                     a["full_draws"]+=int(result["full_board_draw"])
                     a["cycle_integrals"]+=int(result["full_board_draw"])
                     a["reward"]+=result["rewards"][str(i)]
+                    trends[i].record(result["rewards"][str(i)],i not in result["survivors"])
+                    a.update(reward_trend=trends[i].summary(),trend_matches=min(len(trends[i].samples),trends[i].window))
             log_round(results)
             state["completed_rounds"]=r
             publish()
@@ -259,6 +268,9 @@ def run_population(args,services,environments):
             if now-last_round_log>=2:
                 print(f"[Self-Play] Cycle {state['cycle']} | round {r}/{state['rounds']} | integral draws {state['cycle_integrals']}/{2*state['rounds']}",flush=True)
                 last_round_log=now
+        if not stop.exists() and not cycle_full:
+            for i,model in enumerate(models):
+                maybe_expand(model,trends[i],state["agents"][i],output/agent_name(i),"self_play",(args.seed+model.num_timesteps+i)%2**31)
         save_models()
         highlights.publish(force=True)
         publish()
@@ -341,10 +353,19 @@ class PopulationTelemetry(Telemetry):
         self.highlights=highlights
         self.recorder=None
         self.last_log=float("-inf")
+        slots=state["players"]-1
+        self.trend=RewardTrend(period=goal.count//gcd(goal.count,slots))
+
+    def after_update(self,model):
+        if not self.stop.exists():
+            maybe_expand(model,self.trend,self.agent,self.directory,"qualification",
+                         (self.state["seed"]+model.num_timesteps+ord(self.agent["name"]))%2**31)
 
     def _on_step(self):
         info=self.locals["infos"][0]
         previous=self.board
+        if "episode" in info:
+            self.trend.record(info["episode"]["r"],info["died"])
         # DummyVecEnv resets automatically; terminal_board is the real event frame.
         result=super()._on_step()
         if self.recorder is None:
@@ -368,7 +389,9 @@ class PopulationTelemetry(Telemetry):
         if self.last_publish!=previous:
             self.agent.update(matches=self.goal.matches,covered=len(self.goal.covered),
                               streak=self.goal.streak,qualifying_wins=self.wins,
-                              steps=self.completed_steps)
+                              steps=self.completed_steps,reward_trend=self.trend.summary(),
+                              trend_matches=min(len(self.trend.samples),self.trend.window),
+                              qualifying_win_rate=sum(x[0] for x in self.recent)/len(self.recent) if self.recent else None)
             self.state["arenas"][0]=dict(group=[self.agent["name"]],board=self.board,
                                           occupancy=len({tuple(p) for s in self.board["snakes"] if s["alive"] for p in s["body"]})/self.board["size"]**2)
             self.publish_population()

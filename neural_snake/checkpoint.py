@@ -138,7 +138,7 @@ def export_population(source, destination):
             for p in (source/"population.json", source/"validation.json", source/"self_play.csv"):
                 if p.is_file():
                     archive.write(p,p.name)
-            for p in sorted(source.glob("*/history.csv")):
+            for p in sorted([*source.glob("*/history.csv"),*source.glob("*/growth.csv")]):
                 archive.write(p,p.relative_to(source))
         with zipfile.ZipFile(staged) as archive:
             if archive.testzip() is not None:

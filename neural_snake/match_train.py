@@ -80,6 +80,9 @@ def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interva
             model._current_progress_remaining = 1.0
             model.train()
             monitor.completed_steps = model.num_timesteps
+            after_update=getattr(monitor,"after_update",None)
+            if after_update is not None and not goal.reason:
+                after_update(model)
             monitor.publish(force=True)
         callback.on_training_end()
         return goal.reason or reason
