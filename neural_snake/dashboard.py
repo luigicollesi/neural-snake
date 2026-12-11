@@ -1,19 +1,26 @@
-"""Desktop dashboard. Launch with python -m neural_snake.dashboard."""
-from collections import deque
+"""Lightweight population-first desktop interface; training runs out of process."""
 import csv
 import json
 from pathlib import Path
+import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-BG = "#101720"
-PANEL = "#192431"
-TEXT = "#e6edf5"
-MUTED = "#9aa9ba"
-COLORS = ("#48d597", "#5ca5ff", "#f4c85a", "#bd8bfa")
+BG = "#0d141d"
+PANEL = "#172332"
+GRID = "#233345"
+TEXT = "#e8f0f7"
+MUTED = "#9baec0"
+ACCENT = "#52d8a0"
+COLORS = ("#52d8a0","#60a5fa","#f5c76b","#c4a0ff","#f28db1","#5ed6e4","#f59f72","#a9c86f")
+PHASES = ("qualification","self_play","verification","validation","completed")
+PHASE_NAMES = ("Qualificação","Self-Play","Verificação","Validação","Concluído")
+STATUS_NAMES = {"pending":"Aguardando","training":"Treinando","qualified":"Qualificado",
+                "manual_stop":"Interrompido","match_limit":"Não qualificado"}
 
 
 def read_json(path):
@@ -23,156 +30,210 @@ def read_json(path):
         return None
 
 
-def training_command(output, matches, seed, players, channels, features, resume="", opponents=(), validation=(), rounds=20, population=False):
-    widths = [int(x) for x in channels.split()]
-    if (matches < 0 or not 0 <= seed <= 2**31-1 or players not in (2,4)
-            or not 1 <= len(widths) <= 8 or any(not 1 <= x <= 256 for x in widths)
-            or not 1 <= features <= 512 or not 1 <= rounds <= 1000):
-        raise ValueError("Invalid match configuration")
+def population_command(output, players, opponents, validation, seed):
+    """The desktop always runs the natural population stopping conditions."""
+    if players not in (2,4) or not 0<=seed<2**31-8:
+        raise ValueError("Configuração inválida")
     from .rotation import validate_pools
-    validate_pools(opponents, validation, players-1)
-    if population and resume:
-        raise ValueError("Population training starts with independent new models; clear Resume model")
-    cmd = [sys.executable, "-u", "-m", "neural_snake.population" if population else "neural_snake.match_train",
-           "--matches", str(matches), "--seed", str(seed), "--players", str(players),
-           "--channels", *map(str, widths), "--features", str(features),
-           "--validation-rounds", str(rounds), "--output", str(output)]
-    if resume:
-        cmd.extend(("--resume", resume))
-    for path in opponents:
-        cmd.extend(("--opponent", path))
-    for path in validation:
-        cmd.extend(("--validation", path))
+    validate_pools(opponents,validation,players-1)
+    cmd=[sys.executable,"-u","-m","neural_snake.population","--players",str(players),
+         "--matches","0","--seed",str(seed),"--output",str(output)]
+    for flag, refs in (("--opponent",opponents),("--validation",validation)):
+        for ref in refs:
+            cmd.extend((flag,str(ref)))
     return cmd
+
+
+def recent_occupancy(path, limit=600):
+    """Read only a bounded tail of the append-only CSV, never its whole history."""
+    with path.open("rb") as stream:
+        header=stream.readline(4096).decode("utf-8")
+        start=stream.tell()
+        stream.seek(0,2)
+        end=stream.tell()
+        offset=max(start,end-128*1024)
+        stream.seek(offset)
+        if offset>start:
+            stream.readline()
+        raw=stream.read(128*1024)
+    lines=raw.decode("utf-8",errors="replace").splitlines()
+    if raw and not raw.endswith(b"\n"):
+        lines=lines[:-1]
+    points=[]
+    for row in csv.DictReader([header,*lines[-limit:]]):
+        try:
+            value=float(row["occupancy"])
+            if 0<=value<=1:
+                points.append(value)
+        except (KeyError,TypeError,ValueError):
+            continue
+    return points
+
+
+def phase_progress(data, reports):
+    """Local phase progress; never claim a percentage of total convergence."""
+    phase=data["phase"]
+    agents=data["agents"]
+    qualified=sum(a["status"]=="qualified" for a in agents)
+    if phase=="qualification":
+        return qualified,len(agents),"Modelos qualificados"
+    if phase=="verification":
+        v=data.get("verification") or {}
+        return v.get("passed",0),v.get("total",0),"Empates integrais verificados"
+    if phase=="validation":
+        return sum(bool(r.get("complete")) for r in reports.values()),len(agents),"Modelos validados"
+    if phase=="self_play":
+        return data["round"],data["rounds"],"Rodada do ciclo atual"
+    if phase=="completed":
+        return len(agents),len(agents),"População concluída"
+    return 0,0,"Treinamento interrompido"
 
 
 class Dashboard:
     def __init__(self, root):
-        self.root = root
-        self.process = None
-        self.directory = None
-        self.population_data = None
-        self.population_history = []
-        self.workspace = tempfile.TemporaryDirectory(prefix="neural-snake-")
-        self.exported = False
-        self.opponents = ()
-        self.validation = ()
+        self.root=root
+        self.process=None
+        self.directory=None
+        self.population_data=None
+        self.reports={}
+        self.occupancy=[]
+        self.stamps={}
+        self.workspace=tempfile.TemporaryDirectory(prefix="neural-snake-")
+        self.exported=False
+        self.opponents=()
+        self.validation=()
+        self.poll_id=None
+        self.last_phase=None
+        self.last_sizes=None
         from .opponents import load_catalogue, CATALOGUE
         try:
-            self.catalogue = load_catalogue()
-        except (OSError, ValueError) as exc:
-            messagebox.showerror('Opponent catalogue', str(exc))
-            self.catalogue = [dict(slug=s, name=n, strategy=t, role=r, url='auto') for s,n,t,r in CATALOGUE]
-        self.replay = None
-        self.frame_index = 0
-        self.data = None
-        self.replay_stamp = None
-        self.history_stamp = None
-        self.history = []
-        root.title("Neural Snake | Local training")
-        root.geometry("1200x810")
-        root.minsize(900, 650)
+            self.catalogue=load_catalogue()
+        except (OSError,ValueError) as exc:
+            messagebox.showerror("Biblioteca de adversários",str(exc))
+            self.catalogue=[dict(slug=s,name=n,strategy=t,role=r,url="auto") for s,n,t,r in CATALOGUE]
+        root.title("Neural Snake | Population Lab")
+        root.geometry("1260x820")
+        root.minsize(960,680)
         root.configure(bg=BG)
-        style = ttk.Style(root)
+        style=ttk.Style(root)
         style.theme_use("clam")
-        style.configure(".", background=BG, foreground=TEXT, font=("TkDefaultFont", 10))
-        style.configure("TButton", background=PANEL, foreground=TEXT, padding=7)
-        style.configure("TEntry", fieldbackground=PANEL, foreground=TEXT)
-        style.configure("TCheckbutton", background=BG, foreground=TEXT)
-        outer = ttk.Frame(root, padding=14)
-        outer.pack(fill="both", expand=True)
-        ttk.Label(outer, text="NEURAL SNAKE  /  TRAINING LAB", font=("TkDefaultFont", 18, "bold")).pack(anchor="w")
-        controls = ttk.Frame(outer)
-        controls.pack(fill="x", pady=8)
-        self.inputs = {}
-        for col, (name, value, width) in enumerate([
-            ("Matches (0=unlimited)", "1000", 12), ("Seed", "42", 8), ("Validation rounds", "20", 8),
-            ("CNN widths", "16 16", 12), ("Dense", "32", 7)]):
-            ttk.Label(controls, text=name).grid(row=0, column=col, sticky="w", padx=3)
-            variable = tk.StringVar(value=value)
-            ttk.Entry(controls, textvariable=variable, width=width).grid(row=1, column=col, padx=3, sticky="ew")
-            self.inputs[name] = variable
-        self.players = tk.StringVar(value="1x1")
-        ttk.Label(controls, text="Mode").grid(row=0, column=5)
-        ttk.Combobox(controls, textvariable=self.players, values=("1x1","4-player battle royale"), state="readonly", width=22).grid(row=1,column=5,padx=3)
-        self.start_button = ttk.Button(controls, text="Start training", command=self.start)
-        self.start_button.grid(row=1, column=6, padx=5)
-        self.stop_button = ttk.Button(controls, text="Stop & save", command=self.stop, state="disabled")
-        self.stop_button.grid(row=1, column=7, padx=5)
-        self.population_mode = tk.BooleanVar(value=True)
-        ttk.Checkbutton(outer, text='Population training (4 or 8 models)', variable=self.population_mode).pack(anchor='w')
-        self.resume = tk.StringVar()
-        paths = ttk.Frame(outer)
-        paths.pack(fill="x", pady=4)
-        ttk.Label(paths, text="Resume model").pack(side="left")
-        ttk.Entry(paths, textvariable=self.resume).pack(side="left", fill="x", expand=True, padx=6)
-        ttk.Button(paths, text="Browse", command=self.choose_resume).pack(side="left")
-        ttk.Button(paths, text="Import training ZIPs", command=self.choose_opponents).pack(side="left", padx=5)
-        self.opponent_label = ttk.Label(paths, text="0 training")
-        self.opponent_label.pack(side="left")
-        ttk.Button(paths, text="Import validation ZIPs", command=self.choose_validation).pack(side="left", padx=5)
-        self.validation_label = ttk.Label(paths, text="0 validation")
-        self.validation_label.pack(side="left")
-        ttk.Button(outer, text="Opponent library…", command=self.edit_catalogue).pack(anchor="w", pady=4)
-        self.library_status = tk.StringVar()
-        ttk.Label(outer, textvariable=self.library_status, foreground=MUTED).pack(anchor="w")
-        self.refresh_library()
-        self.detail = tk.StringVar(value="Select distinct training and validation checkpoints.")
-        ttk.Label(outer, textvariable=self.detail, foreground=MUTED, wraplength=1100).pack(anchor="w")
-        self.status = tk.StringVar(value="Ready — no training started")
-        ttk.Label(outer, textvariable=self.status, foreground=MUTED).pack(anchor="w", pady=4)
-        self.progress = ttk.Progressbar(outer, maximum=100)
-        self.progress.pack(fill="x", pady=4)
-        self.metrics = tk.StringVar(value="No metrics yet")
-        ttk.Label(outer, textvariable=self.metrics, font=("TkDefaultFont", 11)).pack(anchor="w", pady=5)
-        content = ttk.Frame(outer)
-        content.pack(fill="both", expand=True)
-        content.columnconfigure(0, weight=1, uniform="content")
-        content.columnconfigure(1, weight=1, uniform="content")
-        content.rowconfigure(1, weight=1)
-        bar = ttk.Frame(content)
-        bar.grid(row=0, column=0, sticky="ew")
-        self.mode = tk.StringVar(value="live")
-        ttk.Radiobutton(bar, text="Live sample", value="live", variable=self.mode).pack(side="left")
-        ttk.Radiobutton(bar, text="Last recorded match", value="replay", variable=self.mode).pack(side="left")
-        self.speed = tk.DoubleVar(value=10)
-        ttk.Label(bar, text="Replay FPS").pack(side="left", padx=(8, 2))
-        ttk.Scale(bar, from_=1, to=30, variable=self.speed, length=85).pack(side="left")
-        self.board = tk.Canvas(content, bg=PANEL, highlightthickness=0)
-        self.board.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
-        charts = ttk.Frame(content)
-        charts.grid(row=1, column=1, sticky="nsew")
-        self.chart_canvases = []
-        for _ in range(4):
-            canvas = tk.Canvas(charts, bg=PANEL, height=100, highlightthickness=0)
-            canvas.pack(fill="both", expand=True, pady=(0, 4))
-            self.chart_canvases.append(canvas)
-        ttk.Label(outer, text="Green: learner   •   Blue / Gold / Purple: opponents   •   Red: fruit",
-                  foreground=MUTED).pack(anchor="w", pady=3)
-        storage = ttk.Frame(outer)
-        storage.pack(fill="x")
-        self.export_button = ttk.Button(storage, text="Export model…", command=self.export_model, state="disabled")
+        style.configure(".",background=BG,foreground=TEXT,font=("TkDefaultFont",10))
+        style.configure("TButton",background=PANEL,foreground=TEXT,padding=(12,8),borderwidth=0)
+        style.map("TButton",background=[("active",GRID)],foreground=[("disabled",MUTED)])
+        style.configure("Accent.TButton",background=ACCENT,foreground=BG,font=("TkDefaultFont",10,"bold"))
+        style.map("Accent.TButton",background=[("disabled",GRID),("active","#81e9b9")])
+        style.configure("TCombobox",fieldbackground=PANEL,foreground=TEXT,arrowcolor=TEXT,padding=5)
+        style.map("TCombobox",fieldbackground=[("readonly",PANEL)],foreground=[("readonly",TEXT)])
+        style.configure("TEntry",fieldbackground=PANEL,foreground=TEXT)
+        style.configure("Horizontal.TProgressbar",troughcolor=GRID,background=ACCENT,borderwidth=0,lightcolor=ACCENT,darkcolor=ACCENT)
+        style.configure("Treeview",background=PANEL,fieldbackground=PANEL,foreground=TEXT,rowheight=29,borderwidth=0)
+        style.configure("Treeview.Heading",background=GRID,foreground=MUTED,font=("TkDefaultFont",9,"bold"))
+        style.map("Treeview",background=[("selected",GRID)])
+        outer=ttk.Frame(root,padding=16)
+        outer.pack(fill="both",expand=True)
+        header=ttk.Frame(outer)
+        header.pack(fill="x")
+        ttk.Label(header,text="NEURAL SNAKE",font=("TkDefaultFont",20,"bold"),foreground=ACCENT).pack(side="left")
+        ttk.Label(header,text="  /  Population Lab",foreground=MUTED,font=("TkDefaultFont",11)).pack(side="left")
+        self.export_button=ttk.Button(header,text="Exportar modelos",command=self.export_model,state="disabled")
         self.export_button.pack(side="right")
-        self.log = tk.StringVar(value="Temporary storage — export your model before closing or restarting.")
-        ttk.Label(storage, textvariable=self.log, foreground=MUTED, wraplength=850).pack(side="left", fill="x", expand=True)
-        root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(250, self.poll)
-        root.after(100, self.render_board)
+        self.stop_button=ttk.Button(header,text="Parar e salvar",command=self.stop,state="disabled")
+        self.stop_button.pack(side="right",padx=6)
+        self.start_button=ttk.Button(header,text="Iniciar treinamento",command=self.start,style="Accent.TButton")
+        self.start_button.pack(side="right",padx=6)
+        controls=ttk.Frame(outer)
+        controls.pack(fill="x",pady=(12,8))
+        self.players=tk.StringVar(value="1x1")
+        self.mode_select=ttk.Combobox(controls,textvariable=self.players,values=("1x1","Battle Royale"),state="readonly",width=16)
+        self.mode_select.pack(side="left")
+        self.mode_select.bind("<<ComboboxSelected>>",lambda event:self.refresh_idle())
+        self.library_button=ttk.Button(controls,text="Adversários",command=self.edit_catalogue)
+        self.library_button.pack(side="left",padx=8)
+        self.library_status=tk.StringVar()
+        ttk.Label(controls,textvariable=self.library_status,foreground=MUTED).pack(side="left")
+        ttk.Button(controls,text="Logs",command=self.show_log).pack(side="right")
+        self.phase_labels=[]
+        strip=ttk.Frame(outer)
+        strip.pack(fill="x",pady=(0,8))
+        for i,name in enumerate(PHASE_NAMES):
+            strip.columnconfigure(i,weight=1,uniform="phase")
+            label=tk.Label(strip,text=f"{i+1:02d}  {name}",bg=PANEL,fg=MUTED,
+                           font=("TkDefaultFont",10,"bold"),padx=8,pady=11,anchor="w")
+            label.grid(row=0,column=i,sticky="ew",padx=(0,4))
+            self.phase_labels.append(label)
+        self.status=tk.StringVar(value="Pronto para iniciar")
+        self.detail=tk.StringVar()
+        ttk.Label(outer,textvariable=self.status,font=("TkDefaultFont",13,"bold")).pack(anchor="w")
+        ttk.Label(outer,textvariable=self.detail,foreground=MUTED,wraplength=1120).pack(anchor="w",pady=(3,5))
+        self.progress=ttk.Progressbar(outer,maximum=100)
+        self.progress.pack(fill="x",pady=(0,10))
+
+        summary=ttk.Frame(outer)
+        summary.pack(fill="x",pady=(0,10))
+        self.metrics={}
+        for i,(key,title) in enumerate((("qualified","Qualificados"),("matches","Partidas de treino"),("cycle","Ciclos"),("elapsed","Tempo ativo"))):
+            summary.columnconfigure(i,weight=1,uniform="metric")
+            card=tk.Frame(summary,bg=PANEL,padx=12,pady=9)
+            card.grid(row=0,column=i,sticky="ew",padx=(0,6))
+            tk.Label(card,text=title,bg=PANEL,fg=MUTED,anchor="w").pack(fill="x")
+            var=tk.StringVar(value="—")
+            tk.Label(card,textvariable=var,bg=PANEL,fg=TEXT,font=("TkDefaultFont",17,"bold"),anchor="w").pack(fill="x")
+            self.metrics[key]=var
+        content=ttk.Frame(outer)
+        content.pack(fill="both",expand=True)
+        content.columnconfigure(0,weight=3,uniform="main")
+        content.columnconfigure(1,weight=2,uniform="main")
+        content.rowconfigure(0,weight=1)
+        left=ttk.Frame(content)
+        left.grid(row=0,column=0,sticky="nsew",padx=(0,10))
+        ttk.Label(left,text="ARENAS  /  amostragem ao vivo",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(0,5))
+        self.board=tk.Canvas(left,bg=PANEL,highlightthickness=0)
+        self.board.pack(fill="both",expand=True)
+        right=ttk.Frame(content)
+        right.grid(row=0,column=1,sticky="nsew")
+        ttk.Label(right,text="POPULAÇÃO",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(0,5))
+        self.table=ttk.Treeview(right,columns=("model","coverage","wins","draws","validation"),show="headings",height=8,selectmode="none")
+        for key,label,width in (("model","Rede",48),("coverage","Qualificação",110),("wins","Vitórias",70),("draws","Integrais",70),("validation","Validação",75)):
+            self.table.heading(key,text=label)
+            self.table.column(key,width=width,minwidth=42,anchor="center",stretch=True)
+        self.table.pack(fill="x")
+        for i,color in enumerate(COLORS):
+            self.table.tag_configure(str(i),foreground=color)
+        ttk.Label(right,text="OCUPAÇÃO  /  últimas partidas",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(13,5))
+        self.chart=tk.Canvas(right,bg=PANEL,highlightthickness=0,height=150)
+        self.chart.pack(fill="both",expand=True)
+        self.log=tk.StringVar(value="Os modelos ficam temporários até a exportação.")
+        ttk.Label(outer,textvariable=self.log,foreground=MUTED,wraplength=1150).pack(anchor="w",pady=(8,0))
+        self.refresh_library()
+        self.refresh_idle()
+        root.protocol("WM_DELETE_WINDOW",self.close)
+        self.poll_id=root.after(500,self.poll)
 
     def refresh_library(self):
         from .opponents import catalogue_refs
-        n = len(catalogue_refs(self.catalogue, "training")) + len(self.opponents)
-        v = len(catalogue_refs(self.catalogue, "validation")) + len(self.validation)
-        self.library_status.set(f"Selected: {n} training / {v} validation (automatic services, configured endpoints and imported checkpoints)")
+        n=len(catalogue_refs(self.catalogue,"training"))+len(self.opponents)
+        v=len(catalogue_refs(self.catalogue,"validation"))+len(self.validation)
+        self.library_status.set(f"{n} treino  •  {v} validação")
+
+    def refresh_idle(self):
+        if self.process is not None or self.population_data:
+            return
+        count=4 if self.players.get()=="1x1" else 8
+        self.detail.set(f"{count} redes independentes • sem limite de treinamento • conclusão por convergência")
+        self.metrics["qualified"].set(f"0 / {count}")
+        self.update_table([dict(name=chr(65+i),status="pending",covered=0,self_matches=0) for i in range(count)],0)
+        self.last_sizes=None
 
     def edit_catalogue(self):
         from .opponents import save_catalogue
+        if self.process is not None:
+            return
         window = tk.Toplevel(self.root)
-        window.title("Opponent library — local Battlesnake services")
+        window.title("Biblioteca de adversários")
         window.transient(self.root)
         window.grab_set()
-        ttk.Label(window, text="Use auto to start a downloaded bot automatically; enter a URL for an existing service. Blank = inactive.").grid(row=0,column=0,columnspan=4,padx=10,pady=10,sticky="w")
-        for col, name in enumerate(("Opponent", "Strategy", "Pool", "Auto / Local URL")):
+        ttk.Label(window, text="auto inicia o algoritmo automaticamente. URL local usa um servidor existente. Vazio = inativo.").grid(row=0,column=0,columnspan=4,padx=10,pady=10,sticky="w")
+        for col, name in enumerate(("Adversário", "Estratégia", "Grupo", "Auto / URL local")):
             ttk.Label(window, text=name).grid(row=1,column=col,sticky="w",padx=6)
         entries = []
         for i,row in enumerate(self.catalogue,2):
@@ -197,75 +258,47 @@ class Dashboard:
             for _,role,url in entries:
                 if role.get()!="off":
                     url.set("auto")
-        ttk.Button(window,text="Use automatic startup",command=use_auto).grid(row=len(entries)+2,column=0,columnspan=2,pady=10)
-        ttk.Button(window,text="Save selection",command=save).grid(row=len(entries)+2,column=3,pady=10)
+        ttk.Button(window,text="Inicialização automática",command=use_auto).grid(row=len(entries)+2,column=0,columnspan=2,pady=10)
+        def import_zip(role):
+            paths=filedialog.askopenfilenames(parent=window,filetypes=[("PPO checkpoint","*.zip")])
+            if paths:
+                if role=="training":
+                    self.opponents=paths
+                else:
+                    self.validation=paths
+                self.refresh_library()
+                imported.set(f"{len(self.opponents)} ZIPs de treino / {len(self.validation)} de validação")
+        imported=tk.StringVar(value=f"{len(self.opponents)} ZIPs de treino / {len(self.validation)} de validação")
+        ttk.Label(window,textvariable=imported).grid(row=len(entries)+3,column=0,columnspan=4,sticky="w",padx=6)
+        ttk.Button(window,text="Importar ZIPs de treino",command=lambda:import_zip("training")).grid(row=len(entries)+4,column=0,columnspan=2,pady=6)
+        ttk.Button(window,text="Importar ZIPs de validação",command=lambda:import_zip("validation")).grid(row=len(entries)+4,column=2,columnspan=2,pady=6)
+        ttk.Button(window,text="Salvar seleção",command=save).grid(row=len(entries)+2,column=3,pady=10)
 
-    def choose_resume(self):
-        path = filedialog.askopenfilename(filetypes=[("PPO checkpoint", "*.zip"), ("All files", "*")])
-        if path:
-            self.resume.set(path)
-
-    def choose_opponents(self):
-        self.opponents = filedialog.askopenfilenames(filetypes=[("PPO checkpoint", "*.zip")])
-        self.opponent_label.configure(text=f"{len(self.opponents)} training")
-        self.refresh_library()
-
-    def choose_validation(self):
-        self.validation = filedialog.askopenfilenames(filetypes=[("PPO checkpoint", "*.zip")])
-        self.validation_label.configure(text=f"{len(self.validation)} validation")
-        self.refresh_library()
 
     def has_checkpoint(self):
-        return self.directory is not None and (
-            any(self.directory.glob('model_*.zip')) or
-            (self.directory / "model.zip").is_file() or
-            any((self.directory / "checkpoints").glob("ppo_*_steps.zip")))
+        return self.directory is not None and any(self.directory.glob("model_[A-H].zip"))
 
     def confirm_unsaved(self):
-        if self.has_checkpoint() and not self.exported:
-            return messagebox.askyesno(
-                "Unexported model",
-                "The current model is only in temporary storage. Continue without exporting it?")
-        return True
+        return (not self.has_checkpoint() or self.exported or
+                messagebox.askyesno("Modelos não exportados","Os modelos atuais estão apenas no armazenamento temporário. Descartar?"))
 
     def export_model(self):
-        if self.process is not None or not self.has_checkpoint():
-            return
-        from .checkpoint import recover, export_checkpoint, export_population
-        members = sorted(self.directory.glob("model_*.zip"))
-        if members:
-            self.export_members(members)
-            return
-        destination = filedialog.asksaveasfilename(
-            title="Export model to permanent storage",
-            initialdir=str(Path.home()), initialfile="neural-snake-model.zip",
-            defaultextension=".zip", filetypes=[("PPO model", "*.zip")])
-        if not destination:
-            return
-        try:
-            source = recover(self.directory)
-            saved = export_checkpoint(source, Path(destination))
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Export failed", str(exc))
-            return
-        self.exported = True
-        self.resume.set(str(saved))
-        self.log.set(f"Exported to {saved}")
-        messagebox.showinfo("Model exported", f"Saved to:\n{saved}")
+        if self.process is None and self.has_checkpoint():
+            self.export_members(sorted(self.directory.glob("model_[A-H].zip")))
 
     def export_members(self, members):
         from .checkpoint import export_checkpoint, export_population, population_checkpoint
         window = tk.Toplevel(self.root)
-        window.title("Export population")
+        window.title("Exportar população")
         window.transient(self.root)
         window.grab_set()
-        ttk.Label(window,text="Export all models and reports, or one checkpoint").pack(padx=12,pady=8)
-        choice = tk.StringVar(value="All models")
-        ttk.Combobox(window,textvariable=choice,values=["All models", *[p.name for p in members]],state="readonly").pack(padx=12,pady=6)
+        ttk.Label(window,text="Exporte a população completa ou uma rede individual.").pack(padx=12,pady=8)
+        choice = tk.StringVar(value="Todos os modelos")
+        ttk.Combobox(window,textvariable=choice,values=["Todos os modelos", *[p.name for p in members]],state="readonly").pack(padx=12,pady=6)
         def save():
-            all_models = choice.get()=="All models"
+            all_models = choice.get()=="Todos os modelos"
             name = "neural-snake-population.zip" if all_models else choice.get()
-            destination = filedialog.asksaveasfilename(parent=window,title="Permanent export",
+            destination = filedialog.asksaveasfilename(parent=window,title="Salvar em armazenamento permanente",
                 initialdir=str(Path.home()),initialfile=name,defaultextension=".zip",
                 filetypes=[("ZIP archive","*.zip")])
             if not destination:
@@ -273,321 +306,273 @@ class Dashboard:
             try:
                 saved = export_population(self.directory,destination) if all_models else export_checkpoint(population_checkpoint(self.directory,name),destination)
             except (OSError,ValueError) as exc:
-                messagebox.showerror("Export failed",str(exc),parent=window)
+                messagebox.showerror("Falha na exportação",str(exc),parent=window)
                 return
             if all_models:
                 self.exported = True
-            self.log.set(f"Exported to {saved}")
+            self.log.set(f"Exportado para {saved}")
             window.destroy()
-            messagebox.showinfo("Export complete",str(saved))
-        ttk.Button(window,text="Export",command=save).pack(padx=12,pady=10)
+            messagebox.showinfo("Exportação concluída",str(saved))
+        ttk.Button(window,text="Exportar",command=save).pack(padx=12,pady=10)
+
 
     def start(self):
         if self.process is not None or not self.confirm_unsaved():
             return
+        output=None
         try:
-            output = Path(tempfile.mkdtemp(prefix="run-", dir=self.workspace.name))
             from .opponents import catalogue_refs
-            training = catalogue_refs(self.catalogue, "training") + self.opponents
-            validation = catalogue_refs(self.catalogue, "validation") + self.validation
-            cmd = training_command(output, int(self.inputs["Matches (0=unlimited)"].get()),
-                                   int(self.inputs["Seed"].get()), 2 if self.players.get()=="1x1" else 4,
-                                   self.inputs["CNN widths"].get(), int(self.inputs["Dense"].get()),
-                                   self.resume.get().strip(), training, validation,
-                                   int(self.inputs["Validation rounds"].get()), self.population_mode.get())
-            if self.resume.get().strip() and not Path(self.resume.get().strip()).is_file():
-                raise ValueError("Resume checkpoint does not exist")
-            if any(not Path(p).is_file() for p in self.opponents):
-                raise ValueError("Opponent checkpoint does not exist")
-            with (output / "train.log").open("w", encoding="utf-8") as stream:
-                self.process = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT)
-            self.directory = output
-            self.population_data = None
-            self.population_history = []
-            self.exported = False
-            self.export_button.configure(state="disabled")
-            self.data = self.replay = self.history_stamp = self.replay_stamp = None
-            self.history = []
-            self.frame_index = 0
-            self.progress["value"] = 0
-            self.metrics.set("Waiting for first training sample")
-            self.status.set("Preparing opponents — first build may take time; see train.log")
-            self.log.set(f"Temporary run: {output.resolve()} — export before closing.")
-            self.start_button.configure(state="disabled")
-            self.stop_button.configure(state="normal")
-        except (ValueError, OSError) as exc:
-            messagebox.showerror("Cannot start", str(exc))
+            training=catalogue_refs(self.catalogue,"training")+self.opponents
+            validation=catalogue_refs(self.catalogue,"validation")+self.validation
+            output=Path(tempfile.mkdtemp(prefix="run-",dir=self.workspace.name))
+            players=2 if self.players.get()=="1x1" else 4
+            cmd=population_command(output,players,training,validation,secrets.randbelow(2**31-8))
+            with (output/"train.log").open("w",encoding="utf-8") as stream:
+                proc=subprocess.Popen(cmd,stdout=stream,stderr=subprocess.STDOUT)
+        except (OSError,ValueError) as exc:
+            if output:
+                shutil.rmtree(output,ignore_errors=True)
+            messagebox.showerror("Não foi possível iniciar",str(exc))
+            return
+        previous=self.directory
+        self.process=proc
+        self.directory=output
+        if previous:
+            shutil.rmtree(previous,ignore_errors=True)
+        self.exported=False
+        self.population_data=None
+        self.reports={}
+        self.occupancy=[]
+        self.stamps={}
+        self.last_phase=None
+        self.last_sizes=None
+        self.progress["value"]=0
+        self.set_phase(None)
+        self.update_table([dict(name=chr(65+i),status="pending",covered=0,self_matches=0) for i in range(players*2)],len(training))
+        self.metrics["qualified"].set(f"0 / {players*2}")
+        for key in ("matches","cycle","elapsed"):
+            self.metrics[key].set("—")
+        self.status.set("Preparando adversários")
+        self.detail.set("Reutilizando instalações locais. A primeira compilação pode exigir downloads.")
+        self.log.set(f"Sessão temporária: {output}")
+        self.start_button.configure(state="disabled")
+        self.stop_button.configure(state="normal")
+        self.export_button.configure(state="disabled")
+        self.library_button.configure(state="disabled")
+        self.mode_select.configure(state="disabled")
 
     def stop(self):
         if self.process is not None:
-            (self.directory / "stop.request").touch()
-            self.status.set("Stop requested — finishing the current PPO update")
+            (self.directory/"stop.request").touch()
+            self.status.set("Interrupção solicitada")
+            self.detail.set("Finalizando a etapa segura atual e salvando os modelos.")
             self.stop_button.configure(state="disabled")
 
     def close(self):
         if self.process is not None:
-            if messagebox.askyesno("Training active", "Request a safe stop? The window stays open until saving finishes."):
+            if messagebox.askyesno("Treinamento ativo","Solicitar parada segura? A janela permanece aberta até o salvamento."):
                 self.stop()
             return
         if self.confirm_unsaved():
+            if self.poll_id is not None:
+                self.root.after_cancel(self.poll_id)
             self.workspace.cleanup()
             self.root.destroy()
 
+    def show_log(self):
+        if not self.directory:
+            return
+        path=self.directory/"train.log"
+        try:
+            with path.open("rb") as stream:
+                stream.seek(0,2)
+                stream.seek(max(0,stream.tell()-65536))
+                content=stream.read(65536).decode("utf-8",errors="replace")
+        except OSError as exc:
+            content=str(exc)
+        window=tk.Toplevel(self.root)
+        window.title("Log da sessão · últimas 64 KiB")
+        window.geometry("850x480")
+        box=tk.Text(window,bg=PANEL,fg=TEXT,wrap="word",font=("TkFixedFont",10))
+        box.pack(fill="both",expand=True,padx=8,pady=8)
+        box.insert("1.0",content)
+        box.see("end")
+        box.configure(state="disabled")
+
+    def changed(self,name):
+        path=self.directory/name
+        try:
+            stat=path.stat()
+        except OSError:
+            return False
+        stamp=(stat.st_mtime_ns,stat.st_size)
+        if self.stamps.get(name)==stamp:
+            return False
+        self.stamps[name]=stamp
+        return True
+
     def poll(self):
         try:
+            changed=False
             if self.directory:
-                population = read_json(self.directory / "population.json")
-                if population:
-                    self.poll_population(population)
-                data = None if population else read_json(self.directory / "live.json")
-                if data:
-                    self.data = data
-                    steps = data["steps"]-data["initial_steps"]
-                    limit = data.get("match_limit")
-                    self.progress["value"] = min(100, 100*data["episodes"]/limit) if limit else 100*data.get("covered",0)/max(1,data.get("opponent_count",1))
-                    self.detail.set(f"Coverage {data.get('covered',0)}/{data.get('opponent_count',0)}  |  Consecutive wins {data.get('streak',0)}  |  Current opponents: {data.get('lineup','')}")
-                    validation = read_json(self.directory/"validation.json")
-                    if validation:
-                        reason = {"match_limit": "Match cap reached", "all_opponents_beaten": "All training opponents beaten consecutively"}.get(data.get("stop_reason"), "Training ended")
-                        from .opponents import opponent_name
-                        breakdown = "  |  ".join(f"{opponent_name(p)}: {r['wins']}/{r['games']}" for p,r in validation["by_opponent"].items())
-                        self.detail.set(f"{reason}  •  Validation {validation['completed']}/{validation['total']} matches  |  Wins {validation['wins']}\n{breakdown}")
-                        self.progress["value"] = 100*validation["completed"]/validation["total"]
-                    rate = data["win_rate"]
-                    reward = data["mean_reward"]
-                    self.metrics.set(
-                        f"Matches {data['episodes']:,} / {limit or 'unlimited'}  |  Steps {steps:,}  |  "
-                        f"Updated {data['completed_steps']:,}  |  "
-                        f"{data['steps_per_second']:,.0f} steps/s  |  "
-                        f"Matches {data['episodes']:,}  |  "
-                        f"Win (last {data['window']}) {rate:.1%}  |  Reward {reward:+.2f}"
-                        if rate is not None else f"Steps {steps:,}  |  waiting for completed matches")
-                    if data.get("status") == "validating" and not validation:
-                        reason = {"match_limit": "Match cap reached", "all_opponents_beaten": "All training opponents beaten consecutively"}.get(data.get("stop_reason"), "Training ended")
-                        self.detail.set(reason + " — starting held-out validation")
-                    if self.process and not (self.directory/"stop.request").exists():
-                        self.status.set(f"{data['status'].capitalize()}  •  {data['parameters']:,} parameters  •  {data['elapsed_seconds']:.0f}s")
-                replay = read_json(self.directory / "replay.json")
-                if replay and replay["step"] != self.replay_stamp and (not self.replay or self.frame_index == 0 or self.mode.get() == "live"):
-                    self.replay = replay["frames"]
-                    self.replay_stamp = replay["step"]
-                    self.frame_index = 0
-                path = self.directory / "history.csv"
-                if path.exists():
-                    stamp = path.stat().st_mtime_ns
-                    if stamp != self.history_stamp:
-                        with path.open(encoding="utf-8", newline="") as stream:
-                            self.history = list(deque(csv.DictReader(stream), maxlen=600))
-                        self.history_stamp = stamp
-                if not population:
-                    self.draw_charts()
-            if self.process is not None and self.process.poll() is not None:
-                code = self.process.returncode
-                self.process = None
-                self.start_button.configure(state="normal")
-                self.stop_button.configure(state="disabled")
-                if code == 0 and self.population_data:
-                    self.status.set(f"Population: {self.population_data.get('reason') or self.population_data['phase']} — export models")
-                elif code == 0 and (self.directory / "model.zip").is_file():
-                    stopped = (self.directory / "stop.request").exists()
-                    self.status.set("Stopped safely — model saved" if stopped else "Training and validation completed — model saved")
-                    if self.data and self.data.get("status") == "validation_interrupted":
-                        self.status.set("Validation interrupted — model saved")
-                    self.resume.set(str(self.directory / "model.zip"))
-                elif code == 0 and (self.directory/"stop.request").exists():
-                    self.status.set("Opponent preparation stopped")
-                else:
-                    self.status.set(f"Training failed (exit {code}) — see train.log; checkpoints may be recoverable")
-                self.export_button.configure(state="normal" if self.has_checkpoint() else "disabled")
-                self.log.set(f"Temporary run: {self.directory.resolve()} — export before closing.")
+                if self.changed("population.json"):
+                    data=read_json(self.directory/"population.json")
+                    if data:
+                        self.population_data=data
+                        changed=True
+                if self.changed("validation.json"):
+                    self.reports=read_json(self.directory/"validation.json") or {}
+                    changed=True
+                if self.changed("self_play.csv"):
+                    self.occupancy=recent_occupancy(self.directory/"self_play.csv")
+                    changed=True
+                if changed and self.population_data:
+                    self.update_population()
+                if self.process is not None and self.process.poll() is not None:
+                    code=self.process.wait()
+                    self.process=None
+                    stopped=(self.directory/"stop.request").exists()
+                    completed=self.population_data and self.population_data["phase"]=="completed"
+                    if code!=0:
+                        self.status.set(f"Falha na execução ({code}) — consulte Logs")
+                    elif stopped:
+                        self.status.set("Interrompido com segurança")
+                    elif completed:
+                        self.status.set("Treinamento e validação concluídos")
+                    else:
+                        self.status.set("Execução encerrada — objetivo não confirmado")
+                    self.start_button.configure(state="normal")
+                    self.stop_button.configure(state="disabled")
+                    self.library_button.configure(state="normal")
+                    self.mode_select.configure(state="readonly")
+                    self.export_button.configure(state="normal" if self.has_checkpoint() else "disabled")
+                    self.log.set("Exporte os modelos antes de fechar ou iniciar outra sessão.")
+            sizes=(self.board.winfo_width(),self.board.winfo_height(),self.chart.winfo_width(),self.chart.winfo_height())
+            if changed or sizes!=self.last_sizes:
+                self.last_sizes=sizes
+                self.draw_arenas()
+                self.draw_chart()
+        except (OSError,ValueError,KeyError) as exc:
+            self.log.set(f"Falha na leitura da telemetria: {exc}")
         finally:
-            self.root.after(250, self.poll)
+            self.poll_id=self.root.after(500,self.poll)
 
-    def poll_population(self, data):
-        self.population_data = data
-        phase = data["phase"]
-        agents = data["agents"]
-        qualified = sum(a["status"]=="qualified" for a in agents)
-        if self.process is not None and not (self.directory/"stop.request").exists():
-            self.status.set(f"Population: {phase} | {data['elapsed_seconds']:.0f}s | {data.get('reason') or ''}")
-        self.detail.set(f"Qualified {qualified}/{len(agents)}  |  Active: {data.get('active_agent') or 'population'}")
-        self.metrics.set(f"Cycle {data['cycle']}  |  Round {data['round']}/{data['rounds']}  |  Self-play matches {sum(a['self_matches'] for a in agents)//data['players']}")
-        verification = data.get("verification")
-        if phase=="qualification":
-            progress = qualified/len(agents)
-        elif phase=="validation":
-            reports=read_json(self.directory/"validation.json") or {}
-            complete=sum(r["complete"] for r in reports.values())
-            progress=complete/len(agents)
-            self.detail.set(f"Held-out validation: {complete}/{len(agents)} models complete")
-        elif verification:
-            progress = verification["passed"]/verification["total"]
-            self.detail.set(f"Frozen verification: {verification['passed']}/{verification['total']} full-board draws")
-        else:
-            progress = data["round"]/data["rounds"]
-        self.progress["value"] = 100*progress
-        path=self.directory/"self_play.csv"
-        if path.exists():
-            stamp=path.stat().st_mtime_ns
-            if stamp!=self.history_stamp:
-                with path.open(encoding="utf-8",newline="") as stream:
-                    self.population_history=list(deque(csv.DictReader(stream),maxlen=600))
-                self.history_stamp=stamp
-        self.draw_population_charts()
+    def set_phase(self,phase):
+        if phase in PHASES:
+            self.last_phase=phase
+        current=PHASES.index(self.last_phase) if self.last_phase in PHASES else -1
+        for i,label in enumerate(self.phase_labels):
+            label.configure(bg=ACCENT if i==current else PANEL,fg=BG if i==current else ACCENT if i<current else MUTED)
 
-    def draw_population_charts(self):
+    def update_population(self):
         data=self.population_data
         agents=data["agents"]
-        for canvas in self.chart_canvases:
-            canvas.delete("all")
-        canvas=self.chart_canvases[0]
-        w,h=canvas.winfo_width(),canvas.winfo_height()
-        canvas.create_text(10,8,anchor="nw",text="Qualification coverage (current consecutive streak)",fill=TEXT)
-        for i,a in enumerate(agents):
-            x=15+i*(w-30)/len(agents)
-            bar=max(1,(w-30)/len(agents)-10)
-            val=a["covered"]/max(1,data["opponent_count"])
-            canvas.create_rectangle(x,30,x+bar, h-24,fill="#253342",outline="")
-            canvas.create_rectangle(x,h-24-(h-54)*val,x+bar,h-24,fill=COLORS[i%4],outline="")
-            canvas.create_text(x+bar/2,h-12,text=a["name"],fill=TEXT)
-        canvas=self.chart_canvases[1]
-        w,h=canvas.winfo_width(),canvas.winfo_height()
-        canvas.create_text(10,8,anchor="nw",text="Final board occupancy · last 600 matches",fill=TEXT)
-        points=[]
-        for row in self.population_history:
-            try:
-                points.append(float(row["occupancy"]))
-            except (TypeError,ValueError):
-                pass
-        canvas.create_line(15,30,w-15,30,fill="#48d597",dash=(3,3))
-        coords=[v for i,p in enumerate(points) for v in (15+i*(w-30)/max(1,len(points)-1),h-15-p*(h-45))]
-        if len(coords)>=4:
-            canvas.create_line(*coords,fill=COLORS[1],width=2)
-        for canvas,key,title in [(self.chart_canvases[2],"wins","Self-play win rate"),
-                                  (self.chart_canvases[3],"full_draws","Full-board draw rate")]:
-            w,h=canvas.winfo_width(),canvas.winfo_height()
-            canvas.create_text(10,8,anchor="nw",text=title,fill=TEXT)
-            for i,a in enumerate(agents):
-                x=15+i*(w-30)/len(agents)
-                bar=max(1,(w-30)/len(agents)-10)
-                val=a[key]/max(1,a["self_matches"])
-                canvas.create_rectangle(x,30,x+bar,h-24,fill="#253342",outline="")
-                canvas.create_rectangle(x,h-24-(h-54)*val,x+bar,h-24,fill=COLORS[i%4],outline="")
-                canvas.create_text(x+bar/2,h-12,text=a["name"],fill=TEXT)
+        phase=data["phase"]
+        self.set_phase(phase)
+        progress,total,label=phase_progress(data,self.reports)
+        self.progress["value"]=100*progress/max(1,total)
+        if self.process is not None and not (self.directory/"stop.request").exists():
+            self.status.set(PHASE_NAMES[PHASES.index(phase)] if phase in PHASES else "Interrompido")
+            self.detail.set(f"{label}: {progress}/{total}" if total else label)
+            if data.get("active_agent"):
+                self.detail.set(self.detail.get()+f"  •  Rede {data['active_agent']}")
+        qualified=sum(a["status"]=="qualified" for a in agents)
+        matches=sum(a["matches"] for a in agents)+sum(a["self_matches"] for a in agents)//data["players"]
+        self.metrics["qualified"].set(f"{qualified} / {len(agents)}")
+        self.metrics["matches"].set(f"{matches:,}")
+        self.metrics["cycle"].set(str(data["cycle"]))
+        seconds=int(data["elapsed_seconds"])
+        self.metrics["elapsed"].set(f"{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}")
+        self.update_table(agents,data["opponent_count"])
 
-    def render_population(self):
+    def update_table(self,agents,total):
+        names={a["name"] for a in agents}
+        for item in self.table.get_children():
+            if item not in names:
+                self.table.delete(item)
+        for i,a in enumerate(agents):
+            n=a.get("self_matches",0)
+            report=self.reports.get(a["name"],{})
+            validation=report.get("win_rate")
+            coverage=f"{a['covered']}/{total}" if total else STATUS_NAMES.get(a["status"],a["status"])
+            vals=(a["name"],coverage,f"{a.get('wins',0)/n:.1%}" if n else "—",
+                  f"{a.get('full_draws',0)/n:.1%}" if n else "—",
+                  f"{validation:.1%}" if validation is not None else "—")
+            if self.table.exists(a["name"]):
+                self.table.item(a["name"],values=vals,tags=(str(i),))
+            else:
+                self.table.insert("","end",iid=a["name"],values=vals,tags=(str(i),))
+
+    def draw_arenas(self):
         canvas=self.board
         canvas.delete("all")
         w,h=canvas.winfo_width(),canvas.winfo_height()
-        arenas=self.population_data["arenas"]
-        active=[a for a in arenas if a]
-        for index,arena in enumerate(active):
+        data=self.population_data or {}
+        active=[(i,a) for i,a in enumerate(data.get("arenas",[])) if a]
+        if not active:
+            canvas.create_text(w/2,h/2,text="Aguardando a primeira partida" if not data else "Aguardando arena",fill=MUTED)
+            return
+        horizontal=len(active)==2 and w>=h*1.15
+        for j,(i,arena) in enumerate(active):
+            bw=w/len(active) if horizontal else w
+            bh=h if horizontal else h/len(active)
+            x0=j*bw if horizontal else 0
+            y0=0 if horizontal else j*bh
             board=arena["board"]
             n=board["size"]
-            height=h/max(1,len(active))
-            cell=max(1,min((w-18)/n,(height-32)/n))
-            ox=(w-cell*n)/2
-            oy=index*height+24
-            canvas.create_text(w/2,index*height+12,text=f"Arena {index+1}: {' × '.join(arena['group'])} | Turn {board['turn']} | {arena['occupancy']:.1%}",fill=TEXT)
-            for y in range(n):
-                for x in range(n):
-                    a,b=ox+x*cell,oy+y*cell
-                    canvas.create_rectangle(a+.5,b+.5,a+cell-.5,b+cell-.5,fill="#253342",outline="")
+            cell=max(1,min((bw-24)/n,(bh-64)/n))
+            ox=x0+(bw-cell*n)/2
+            oy=y0+36+max(0,(bh-64-cell*n)/2)
+            group=arena["group"]
+            canvas.create_text(x0+bw/2,y0+16,text=f"Arena {i+1}  •  {' × '.join(group)}",fill=TEXT,font=("TkDefaultFont",10,"bold"))
+            canvas.create_rectangle(ox,oy,ox+n*cell,oy+n*cell,fill=GRID,outline="")
+            for k in range(1,n):
+                canvas.create_line(ox+k*cell,oy,ox+k*cell,oy+n*cell,fill=PANEL)
+                canvas.create_line(ox,oy+k*cell,ox+n*cell,oy+k*cell,fill=PANEL)
             for x,y in board["food"]:
                 a,b=ox+x*cell,oy+y*cell
-                canvas.create_oval(a+cell*.2,b+cell*.2,a+cell*.8,b+cell*.8,fill="#f56b68",outline="")
-            for i,snake in enumerate(board["snakes"]):
-                if snake["alive"]:
-                    for j,(x,y) in enumerate(snake["body"]):
-                        a,b=ox+x*cell,oy+y*cell
-                        canvas.create_rectangle(a+1,b+1,a+cell-1,b+cell-1,fill=COLORS[i],outline="#ffffff" if j==0 else "")
-
-    def render_board(self):
-        if self.population_data:
-            self.render_population()
-            self.root.after(250,self.render_board)
-            return
-        board = self.data.get("board") if self.data else None
-        if self.mode.get() == "replay" and self.replay:
-            board = self.replay[self.frame_index]
-            self.frame_index = (self.frame_index+1) % len(self.replay)
-        canvas = self.board
-        canvas.delete("all")
-        w, h = canvas.winfo_width(), canvas.winfo_height()
-        if not board:
-            canvas.create_text(w/2, h/2, text="Waiting for a training match", fill=MUTED)
-        else:
-            n = board["size"]
-            cell = max(1, min((w-20)/n, (h-50)/n))
-            ox, oy = (w-n*cell)/2, 30
-            canvas.create_text(w/2, 15, text=f"Environment 1  •  Turn {board['turn']}  •  "
-                               f"{'Replay' if self.mode.get() == 'replay' and self.replay else 'Live sample'}", fill=TEXT)
-            for y in range(n):
-                for x in range(n):
-                    a, b = ox+x*cell, oy+y*cell
-                    canvas.create_rectangle(a+1,b+1,a+cell-1,b+cell-1,fill="#253342",outline="")
-            for x, y in board["food"]:
-                a,b=ox+x*cell,oy+y*cell
-                canvas.create_oval(a+cell*.2,b+cell*.2,a+cell*.8,b+cell*.8,fill="#f56b68",outline="")
-            for i, snake in enumerate(board["snakes"]):
+                canvas.create_oval(a+cell*.24,b+cell*.24,a+cell*.76,b+cell*.76,fill="#ff777e",outline="")
+            for seat,snake in enumerate(board["snakes"]):
                 if not snake["alive"]:
                     continue
-                for j,(x,y) in enumerate(snake["body"]):
-                    if 0 <= x < n and 0 <= y < n:
+                name=group[seat] if seat<len(group) else ""
+                color=COLORS[ord(name)-65] if len(name)==1 and name in "ABCDEFGH" else COLORS[seat]
+                for k,(x,y) in enumerate(snake["body"]):
+                    if 0<=x<n and 0<=y<n:
                         a,b=ox+x*cell,oy+y*cell
-                        canvas.create_rectangle(a+2,b+2,a+cell-2,b+cell-2,fill=COLORS[i],outline="#ffffff" if j==0 else "",width=2)
-            canvas.create_text(w/2,min(h-10,oy+n*cell+12),
-                text="   ".join(f"{i+1}: {len(s['body'])} | HP {s['health']}" if s["alive"] else f"{i+1}: dead" for i,s in enumerate(board["snakes"]) if s["body"]),
-                fill=MUTED, font=("TkDefaultFont",9))
-        self.root.after(max(30,int(1000/self.speed.get())) if self.mode.get()=="replay" else 250, self.render_board)
+                        pad=max(.2,cell*.08)
+                        canvas.create_rectangle(a+pad,b+pad,a+cell-pad,b+cell-pad,fill=color,outline=TEXT if k==0 else "")
+            canvas.create_text(x0+bw/2,y0+bh-13,text=f"Turno {board['turn']}  •  Ocupação {arena['occupancy']:.1%}",fill=MUTED)
 
-    def draw_charts(self):
-        specs = [("Win / death rate · last 100 matches", [("win_rate", COLORS[0]), ("death_rate", "#f56b68")], (0,1)),
-                 ("Mean reward · last 100", [("mean_reward", COLORS[1])], None),
-                 ("Mean turns · last 100", [("mean_turns", COLORS[2])], None),
-                 ("Agent steps / second", [("steps_per_second", COLORS[3])], None)]
-        for canvas,(title,series,bounds) in zip(self.chart_canvases,specs):
-            canvas.delete("all")
-            w,h=canvas.winfo_width(),canvas.winfo_height()
-            canvas.create_text(10,10,anchor="nw",text=title,fill=TEXT)
-            values=[]
-            for key,color in series:
-                points=[]
-                for row in self.history:
-                    try:
-                        points.append((float(row["steps"]),float(row[key])))
-                    except (ValueError,TypeError,KeyError):
-                        continue
-                values.append((points,color))
-            all_points=[p for points,_ in values for p in points]
-            if not all_points or w<80 or h<65:
-                continue
-            xmin,xmax=min(p[0] for p in all_points),max(p[0] for p in all_points)
-            ymin,ymax=bounds or (min(0,min(p[1] for p in all_points)),max(p[1] for p in all_points))
-            if ymin==ymax: ymax=ymin+1
-            left,right,top,bottom=55,w-12,33,h-21
-            for y in (ymin,(ymin+ymax)/2,ymax):
-                yy=bottom-(y-ymin)/(ymax-ymin)*(bottom-top)
-                canvas.create_line(left,yy,right,yy,fill="#334253")
-                canvas.create_text(left-5,yy,anchor="e",text=f"{y:.2g}",fill=MUTED)
-            for points,color in values:
-                coords=[]
-                for x,y in points:
-                    coords.extend((left+(x-xmin)/max(1,xmax-xmin)*(right-left),bottom-(y-ymin)/(ymax-ymin)*(bottom-top)))
-                if len(coords)>=4:
-                    canvas.create_line(*coords,fill=color,width=2)
-                elif coords:
-                    x,y=coords
-                    canvas.create_oval(x-2,y-2,x+2,y+2,fill=color,outline="")
-            canvas.create_text(left,bottom+9,anchor="w",text=f"{xmin:,.0f}",fill=MUTED)
-            canvas.create_text(right,bottom+9,anchor="e",text=f"{xmax:,.0f} steps",fill=MUTED)
+    def draw_chart(self):
+        c=self.chart
+        c.delete("all")
+        w,h=c.winfo_width(),c.winfo_height()
+        if w<80 or h<60:
+            return
+        left,right,top,bottom=43,w-14,18,h-22
+        for level in (0,.5,1):
+            y=bottom-level*(bottom-top)
+            c.create_line(left,y,right,y,fill=ACCENT if level==1 else GRID,dash=(3,3) if level==1 else ())
+            c.create_text(left-6,y,text=f"{level:.0%}",fill=MUTED,anchor="e")
+        if not self.occupancy:
+            c.create_text((left+right)/2,(top+bottom)/2,text="Self-Play ainda não iniciado",fill=MUTED)
+            return
+        points=[v for i,p in enumerate(self.occupancy) for v in
+                (left+i*(right-left)/max(1,len(self.occupancy)-1),bottom-p*(bottom-top))]
+        if len(points)>=4:
+            c.create_line(*points,fill=ACCENT,width=2)
+        else:
+            x,y=points
+            c.create_oval(x-3,y-3,x+3,y+3,fill=ACCENT,outline="")
+        c.create_text(left,h-10,text=f"{len(self.occupancy)} partidas recentes",fill=MUTED,anchor="w")
 
 
 def main():
-    root = tk.Tk()
+    root=tk.Tk()
     Dashboard(root)
     root.mainloop()
 
 
-if __name__ == "__main__":
+if __name__=="__main__":
     main()
