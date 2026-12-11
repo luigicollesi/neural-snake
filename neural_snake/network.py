@@ -4,8 +4,6 @@ from torch import nn
 from stable_baselines3 import PPO
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 
-from .env import LEGACY_CHANNELS, OBSERVATION_CHANNELS, SUPPORTED_CHANNELS
-
 
 class SnakeCNN(BaseFeaturesExtractor):
     def __init__(self, observation_space, channels=(16, 16), features_dim=32):
@@ -33,10 +31,6 @@ def policy_kwargs(channels, features):
 
 def create_model(env, channels, features, seed, resume=None, verbose=0):
     """Create the same PPO policy for step-based and match-based training."""
-    if isinstance(resume, PPO):
-        resume.set_env(env)
-        resume.set_random_seed(seed)
-        return resume
     if resume:
         return PPO.load(resume, env=env, device="cpu", seed=seed)
     return PPO("CnnPolicy", env, device="cpu", seed=seed, verbose=verbose,
@@ -45,36 +39,11 @@ def create_model(env, channels, features, seed, resume=None, verbose=0):
                ent_coef=0.01, policy_kwargs=policy_kwargs(channels, features))
 
 
-def load_resume(path, seed):
-    """Load once before constructing the matching environment."""
-    return PPO.load(path, device="cpu", seed=seed) if path else None
-
-
-def model_channels(model):
-    if model is None:
-        return OBSERVATION_CHANNELS
-    shape = model.observation_space.shape
-    if len(shape) != 3 or shape[0] not in SUPPORTED_CHANNELS:
-        raise ValueError(f"Unsupported checkpoint observation shape: {shape}")
-    return shape[0]
-
-
-def model_observation(model, obs):
-    """Legacy checkpoints consume exactly the original prefix, never new planes."""
-    expected = model_channels(model)
-    if obs.shape == model.observation_space.shape:
-        return obs
-    if (expected == LEGACY_CHANNELS and obs.shape[0] == OBSERVATION_CHANNELS
-            and obs.shape[1:] == model.observation_space.shape[1:]):
-        return obs[:LEGACY_CHANNELS]
-    raise ValueError(f"Cannot adapt observation {obs.shape} to {model.observation_space.shape}")
-
-
 def frozen_opponent(model):
     """Adapt an immutable checkpoint to the environment's opponent interface."""
     if model is None:
         return None
-    return lambda obs: model.predict(model_observation(model, obs), deterministic=False)[0]
+    return lambda obs: model.predict(obs, deterministic=False)[0]
 
 
 def frozen_pool(paths):

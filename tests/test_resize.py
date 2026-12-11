@@ -2,17 +2,17 @@ import numpy as np
 import pytest
 import torch
 from stable_baselines3 import PPO
-from neural_snake.env import SnakeEnv, SUPPORTED_CHANNELS
+from neural_snake.env import SnakeEnv
 from neural_snake.network import SnakeCNN
 from neural_snake.resize import dimensions, output_errors, parameters, resize
 from neural_snake.compare import paired_bound
 from neural_snake.export import Actor
 
 
-@pytest.fixture(params=SUPPORTED_CHANNELS)
-def source(request):
+@pytest.fixture
+def source():
     torch.set_num_threads(1)
-    model = PPO("CnnPolicy", SnakeEnv(observation_channels=request.param), device="cpu", seed=7,
+    model = PPO("CnnPolicy", SnakeEnv(), device="cpu", seed=7,
                 n_steps=8, batch_size=8, n_epochs=1,
                 policy_kwargs=dict(features_extractor_class=SnakeCNN,
                     features_extractor_kwargs=dict(channels=(4, 6), features_dim=8),
@@ -59,7 +59,7 @@ def test_paired_bound():
 
 def test_export(source, tmp_path):
     actor = Actor(source.policy).eval()
-    x = torch.rand(2, *source.observation_space.shape)
+    x = torch.rand(2, 13, 15, 15)
     with torch.no_grad():
         traced = torch.jit.trace(actor, x)
         traced.save(str(tmp_path / "actor.pt"))

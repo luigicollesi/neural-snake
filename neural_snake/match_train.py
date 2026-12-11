@@ -12,7 +12,7 @@ from stable_baselines3.common.env_util import make_vec_env
 
 from .checkpoint import UpdatedCheckpoint, atomic_save, prepare_output
 from .env import SnakeEnv
-from .network import create_model, frozen_pool, load_resume, model_channels
+from .network import create_model, frozen_pool
 from .evaluate import play_episode
 from .rotation import Rotation, MatchGoal, validate_pools, validation_lineups
 from .telemetry import Telemetry, StopAtBoundary, write_json
@@ -130,14 +130,12 @@ def main():
     prepare_output(args.output)
     torch.set_num_threads(2)
     pool = frozen_pool(args.opponent)
-    resumed = load_resume(args.resume, args.seed)
     rotation = Rotation(len(pool), args.players-1)
     goal = MatchGoal(len(pool), args.matches or None)
     env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=pool,
-                                       rotation=rotation, track_board=True,
-                                       observation_channels=model_channels(resumed)),
+                                       rotation=rotation, track_board=True),
                        n_envs=1, seed=args.seed)
-    model = create_model(env, args.channels, args.features, args.seed, resumed)
+    model = create_model(env, args.channels, args.features, args.seed, args.resume)
     monitor = Telemetry(args.output, None, goal=goal, opponent_names=[f"{p.parent.name}/{p.name}" for p in args.opponent])
     reason = train_matches(model, monitor, goal, args.output)
     atomic_save(model, args.output/"model.zip")
@@ -146,8 +144,7 @@ def main():
                     streak=goal.streak, covered=sorted(goal.covered),
                     training=[str(p) for p in args.opponent],
                     validation=[str(p) for p in args.validation],
-                    architecture=model.policy.features_extractor_kwargs,
-                    observation_shape=list(model.observation_space.shape))
+                    architecture=model.policy.features_extractor_kwargs)
     write_json(args.output/"manifest.json", manifest)
     if reason != "manual_stop":
         monitor.publish(status="validating", force=True)

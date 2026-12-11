@@ -10,7 +10,7 @@ from stable_baselines3.common.env_util import make_vec_env
 
 from .checkpoint import UpdatedCheckpoint, atomic_save, prepare_output
 from .env import SnakeEnv
-from .network import create_model, frozen_pool, parameters, load_resume, model_channels
+from .network import create_model, frozen_pool, parameters
 
 
 def main():
@@ -30,11 +30,9 @@ def main():
     torch.set_num_threads(2)
     prepare_output(args.output)
     pool = frozen_pool(args.opponent)
-    resumed = load_resume(args.resume, args.seed)
-    env = make_vec_env(lambda: SnakeEnv(opponent_pool=pool, track_board=args.telemetry,
-                                         observation_channels=model_channels(resumed)),
+    env = make_vec_env(lambda: SnakeEnv(opponent_pool=pool, track_board=args.telemetry),
                        n_envs=args.envs, seed=args.seed)
-    model = create_model(env, args.channels, args.features, args.seed, resumed, verbose=1)
+    model = create_model(env, args.channels, args.features, args.seed, args.resume, verbose=1)
     callback = UpdatedCheckpoint(args.output / "checkpoints")
     starting_steps = model.num_timesteps
     stopped = False
@@ -58,7 +56,6 @@ def main():
                 "opponents": [str(path) for path in args.opponent] or ["random"],
                 "policy_parameters": parameters(model),
                 "architecture": model.policy.features_extractor_kwargs,
-                "observation_shape": list(model.observation_space.shape),
                 "python": platform.python_version(), "torch": str(torch.__version__),
                 "numpy": np.__version__}
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2))
