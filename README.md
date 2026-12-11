@@ -28,7 +28,8 @@ The existing step-based CLI and GitHub Actions remain unchanged. External open-s
 
 * Four snakes on a 15×15 board, moving simultaneously. Last survivor wins. No movement masks.
 * Death = -10, fruit = +0.1, win = +10. All other events = 0. Rewards add if events coincide.
-* The observation contains raw ordered body segments, health and fruit positions, not computed strategies.
+* New models receive 25 normalized observation planes: the original 13 head/body/health/fruit planes plus length and head X/Y for each of four slots. No computed strategies.
+* Existing 13-plane checkpoints resume in their original schema and can participate as frozen opponents against new models. They do not learn from the added planes unless retrained in the new schema. Growth, pruning, evaluation and export preserve the checkpoint's schema.
 * A small configurable convolutional actor-critic is trained with PPO. Random opponents are a deliberately weak baseline; a frozen checkpoint can replace them.
 * Net2Net-style widening, identity-layer insertion, structural pruning, paired evaluation and actor-only export are implemented.
 
@@ -72,6 +73,10 @@ Repeat --opponent in the local training CLI to sample frozen historical checkpoi
       export.py     # actor-only export
     tests/          # rule and environment tests
     docs/design.md  # explicit contracts and future experiments
+
+## Observation schema
+
+The tensor is float32, channel-first (25 × 15 × 15 by default), with values in [0,1]. Slot 0 is the observer; other slots follow cyclic player order. Planes 0–11 contain head, ordered body and health per slot; plane 12 contains fruit. Planes 13–24 contain three constant planes per slot: length / board area, head x / (size−1), head y / (size−1). Dead/unused slots are zero. The head/body masks distinguish a valid position on coordinate zero from an absent snake. Two-player and four-player modes use the same schema. Legacy checkpoints keep the identical 13-plane prefix. The CNN reads its channel count from the environment; no fixed input width in the network. No game rules or rewards changed.
 
 ## References
 

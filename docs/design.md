@@ -28,3 +28,7 @@ CheckpointCallback saved during rollout collection before PPO updates; the new c
 ## Maintenance 0.4.1
 
 The standard and match-budget trainers share a PPO factory, architecture configuration, frozen-opponent adapter and checkpoint callback. Evaluation, comparison and held-out validation share the deterministic learner episode runner; each caller retains its original seed schedule. The exact match-budget collector remains separate because standard SB3 learn uses a step budget and fixed rollouts. Rewards, game rules, checkpoint shape, CLI and workflow inputs are unchanged. No dependency upgrade.
+
+## Observation schema 0.5
+
+New models use 25 float32 planes. The first 13 retain the exact legacy semantics; append length / area, head x / (size-1), head y / (size-1) for each cyclic player slot. Dead or unused slots are zero. These are direct state values, not reward shaping or calculated strategy. Old checkpoints resume with 13 planes and preserve their original weights/optimizer; mixed-schema evaluation and frozen opponents adapt by slicing the unchanged prefix. Architecture transforms preserve the source schema. New checkpoints must use a matching actor input shape. No automatic legacy weight migration is performed.

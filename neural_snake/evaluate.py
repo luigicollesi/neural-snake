@@ -8,7 +8,7 @@ import torch
 from stable_baselines3 import PPO
 
 from .env import SnakeEnv
-from .network import frozen_opponent
+from .network import frozen_opponent, model_observation
 
 
 def play_episode(model, env, seed):
@@ -16,7 +16,7 @@ def play_episode(model, env, seed):
     obs, _ = env.reset(seed=seed)
     total = 0.0
     while True:
-        action, _ = model.predict(obs, deterministic=True)
+        action, _ = model.predict(model_observation(model, obs), deterministic=True)
         obs, reward, terminated, truncated, info = env.step(action)
         total += reward
         if terminated or truncated:

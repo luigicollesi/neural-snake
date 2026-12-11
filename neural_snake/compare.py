@@ -10,7 +10,7 @@ import torch
 from stable_baselines3 import PPO
 
 from .env import SnakeEnv
-from .network import frozen_opponent, parameters
+from .network import frozen_opponent, parameters, model_channels
 from .evaluate import play_episode
 
 
@@ -39,7 +39,8 @@ def paired_bound(reference, candidate, alpha):
 @torch.no_grad()
 def benchmark(model, iterations=500):
     policy = model.policy
-    obs = torch.from_numpy(SnakeEnv().reset(seed=1)[0]).unsqueeze(0)
+    obs = torch.from_numpy(SnakeEnv(observation_channels=model_channels(model),
+                                             size=model.observation_space.shape[1]).reset(seed=1)[0]).unsqueeze(0)
     def actor():
         return policy.action_net(policy.features_extractor(obs))
     for _ in range(50):

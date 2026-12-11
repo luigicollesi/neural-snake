@@ -32,9 +32,10 @@ def test_match_cap():
 def test_duel_keeps_checkpoint_shape():
     env = SnakeEnv(players=2)
     obs,_ = env.reset(seed=1)
-    assert obs.shape == (13,15,15)
+    assert obs.shape == (25,15,15)
     assert sum(s.alive for s in env.game.snakes) == 2
     assert not obs[6:12].any()
+    assert not obs[19:25].any()
 
 
 def test_validation_coverage():

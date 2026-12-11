@@ -9,8 +9,8 @@ from torch import nn
 from stable_baselines3 import PPO
 
 from .checkpoint import atomic_save, prepare_output
-from .env import SnakeEnv
-from .network import SnakeCNN, policy_kwargs, parameters
+from .env import SnakeEnv, SUPPORTED_CHANNELS
+from .network import SnakeCNN, policy_kwargs, parameters, model_channels
 
 
 def convs(extractor):
@@ -63,10 +63,11 @@ def resize(source, channels, features, mode, seed=42):
     if (not isinstance(source.policy.features_extractor, SnakeCNN)
             or not source.policy.share_features_extractor
             or source.policy.net_arch != dict(pi=[], vf=[])
-            or tuple(source.observation_space.shape) != (13, 15, 15)):
+            or source.observation_space.shape[0] not in SUPPORTED_CHANNELS
+            or tuple(source.observation_space.shape[1:]) != (15, 15)):
         raise ValueError("Expected the project's shared CNN with direct actor/critic heads")
     # A changed shape requires a new optimizer; retain the training configuration.
-    model = PPO("CnnPolicy", SnakeEnv(), device="cpu", seed=seed,
+    model = PPO("CnnPolicy", SnakeEnv(observation_channels=model_channels(source)), device="cpu", seed=seed,
                 n_steps=source.n_steps, batch_size=source.batch_size,
                 n_epochs=source.n_epochs, gamma=source.gamma,
                 gae_lambda=source.gae_lambda, learning_rate=source.learning_rate,
@@ -99,7 +100,9 @@ def resize(source, channels, features, mode, seed=42):
 
 @torch.no_grad()
 def output_errors(source, candidate, seed=42):
-    env = SnakeEnv()
+    if source.observation_space.shape != candidate.observation_space.shape:
+        raise ValueError('Resize must preserve the observation schema')
+    env = SnakeEnv(observation_channels=model_channels(source))
     real = np.stack([env.reset(seed=seed+i)[0] for i in range(32)])
     x = torch.cat((torch.from_numpy(real),
                    torch.rand(32, *source.observation_space.shape,
