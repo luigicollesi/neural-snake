@@ -26,6 +26,10 @@ def parse_external(ref):
     slug, sep, url = str(ref)[len(PREFIX):].partition("@")
     if not sep or not slug or not url:
         raise ValueError("Expected battlesnake:slug@http://127.0.0.1:PORT[/path]")
+    if url == "auto":
+        if slug not in {row[0] for row in CATALOGUE}:
+            raise ValueError("Unknown managed opponent")
+        return slug, url
     parsed = urlsplit(url.rstrip("/"))
     if (parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1")
             or parsed.username or parsed.password or parsed.query or parsed.fragment
@@ -55,9 +59,11 @@ def config_path():
 def load_catalogue(path=None):
     path = Path(path) if path else config_path()
     settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(settings, dict) or any(not isinstance(v,dict) for v in settings.values()):
+        raise ValueError("Invalid opponent catalogue")
     return [dict(slug=slug, name=name, strategy=strategy,
                  role=settings.get(slug, {}).get("role", role),
-                 url=settings.get(slug, {}).get("url", ""))
+                 url=settings.get(slug, {}).get("url", "auto"))
             for slug, name, strategy, role in CATALOGUE]
 
 
@@ -81,9 +87,9 @@ def catalogue_refs(rows, role):
                  if row["role"] == role and row["url"])
 
 
-def payload(game, player, game_id):
+def payload(game, player, game_id, legacy_y=False):
     def point(p):
-        return {"x": p[0], "y": game.size-1-p[1]}
+        return {"x": p[0], "y": p[1] if legacy_y else game.size-1-p[1]}
 
     def snake(i):
         s = game.snakes[i]
@@ -109,6 +115,8 @@ def payload(game, player, game_id):
 class BattlesnakeOpponent:
     def __init__(self, ref):
         self.slug, self.url = parse_external(ref)
+        if self.url=="auto":
+            raise ValueError("Resolve automatic opponents before loading them")
         self.address = urlsplit(self.url)
 
     def request(self, route="", data=None):
@@ -120,7 +128,7 @@ class BattlesnakeOpponent:
                                headers={"Content-Type":"application/json"})
             response = connection.getresponse()
             raw = response.read(65537)
-            if response.status != 200 or len(raw)>65536:
+            if not (response.status == 200 or (route in ("/start","/end") and response.status == 204)) or len(raw)>65536:
                 raise ValueError(f"HTTP {response.status} or oversized response")
             return raw
         except (OSError, http.client.HTTPException, ValueError) as exc:
@@ -130,6 +138,10 @@ class BattlesnakeOpponent:
 
     def check(self):
         try:
+            if self.slug=="robosnake":
+                if self.request("/ping").strip()!=b"ok":
+                    raise ValueError("Expected Robosnake ping response")
+                return
             info = json.loads(self.request())
             if str(info.get("apiversion")) != "1":
                 raise ValueError("Expected Battlesnake API version 1")
@@ -137,14 +149,14 @@ class BattlesnakeOpponent:
             raise RuntimeError(f"{self.slug}: invalid metadata: {exc}") from exc
 
     def start_game(self, game, player, game_id):
-        self.request("/start", payload(game,player,game_id))
+        self.request("/start", payload(game,player,game_id,legacy_y=self.slug=="robosnake"))
 
     def move_game(self, game, player, game_id):
         try:
-            data = json.loads(self.request("/move", payload(game,player,game_id)))
+            data = json.loads(self.request("/move", payload(game,player,game_id,legacy_y=self.slug=="robosnake")))
             return ("up","down","left","right").index(data["move"])
         except (ValueError, KeyError, TypeError) as exc:
             raise RuntimeError(f"{self.slug}: invalid move") from exc
 
     def end_game(self, game, player, game_id):
-        self.request("/end", payload(game,player,game_id))
+        self.request("/end", payload(game,player,game_id,legacy_y=self.slug=="robosnake"))

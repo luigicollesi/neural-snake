@@ -1,0 +1,205 @@
+"""Launch only selected opponents, reusing the persistent Snake Zoo cache."""
+from contextlib import ExitStack
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+from time import monotonic, sleep
+from uuid import uuid4
+
+from .game import Game
+from .opponents import BattlesnakeOpponent, parse_external
+
+# Known repositories, container ports, routes, optional build recipes.
+RECIPES = {
+    "robosnake": ("smallsco/robosnake",80,"",None),
+    "snek": ("jhawthorn/snek",3000,"",None),
+    "snork": ("wrenger/snork",5001,"",None),
+    "untimely-neglected-wearable": ("altersaddle/untimely-neglected-wearable",8080,"",
+        'FROM python:3.10-slim\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\nCMD ["python","server.py"]\n'),
+    "nessegrev-expert": ("Nettogrof/nessegrev-java-dev",8084,"",
+        'FROM maven:3.9-eclipse-temurin-17 AS build\nWORKDIR /app\nCOPY . .\nRUN mvn -B -Dmaven.test.skip=true package\nFROM eclipse-temurin:17-jre\nWORKDIR /app\nCOPY --from=build /app/target/snake-java.jar ./snake.jar\nCOPY Expert.properties logging.properties ./\nCMD ["java","-Djava.util.logging.config.file=logging.properties","-jar","snake.jar","Expert"]\n'),
+    "the-very-hungry-caterpillar": ("TheApX/battlesnake-hungry",12388,"",None),
+    "battlesnake-minimax": ("calvinl4/battlesnake-winter-2022",3000,"",
+        'FROM node:22-bookworm-slim\nWORKDIR /app\nCOPY package*.json ./\nRUN npm ci --omit=dev\nCOPY . .\nCMD ["node","index.js"]\n'),
+    "hovering-hobbs": ("coreyja/battlesnake-rs",8000,"/hovering-hobbs",None),
+    "improbable-irene": ("coreyja/battlesnake-rs",8000,"/improbable-irene",None),
+}
+
+
+class StartupCancelled(Exception):
+    pass
+
+
+def cache_root():
+    override = os.environ.get("NEURAL_SNAKE_OPPONENT_CACHE")
+    if override:
+        return Path(override).expanduser()
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA",Path.home()/"AppData/Local"))/"snake-zoo"/"repos"
+    if sys.platform == "darwin":
+        return Path.home()/"Library/Caches/snake-zoo/repos"
+    return Path(os.environ.get("XDG_CACHE_HOME",Path.home()/".cache"))/"snake-zoo"/"repos"
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0))
+        return sock.getsockname()[1]
+
+
+class OpponentManager:
+    def __init__(self, output, players=2, root=None):
+        self.output = Path(output)
+        self.players = players
+        self.root = Path(root) if root else cache_root()
+        self.stack = ExitStack()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self,*exc):
+        self.close()
+
+    def close(self):
+        self.stack.close()
+
+    def check_stop(self):
+        if (self.output/"stop.request").exists():
+            raise StartupCancelled("Opponent startup cancelled")
+
+    def command(self, args, *, cwd=None, timeout=1800):
+        self.check_stop()
+        if not shutil.which(str(args[0])) and not Path(args[0]).is_file():
+            raise RuntimeError(f"Missing executable: {args[0]}. Install the required tool first.")
+        print("Opponent setup:", " ".join(map(str,args)), flush=True)
+        proc = subprocess.Popen(args,cwd=cwd)
+        try:
+            deadline = monotonic()+timeout
+            while proc.poll() is None:
+                self.check_stop()
+                if monotonic()>deadline:
+                    raise RuntimeError(f"Setup timed out: {args[0]}")
+                sleep(.2)
+            if proc.returncode:
+                raise RuntimeError(f"Setup failed ({proc.returncode}): {args[0]}; see train.log")
+        finally:
+            self.stop_process(proc)
+
+    @staticmethod
+    def stop_process(proc):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    @staticmethod
+    def remove_container(name):
+        try:
+            result=subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE,timeout=20,text=True)
+            if result.returncode and "No such container" not in result.stderr:
+                print(f"Could not remove {name}: {result.stderr}",flush=True)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            print(f"Could not remove {name}: {exc}",flush=True)
+
+    def source(self, repository):
+        self.root.mkdir(parents=True,exist_ok=True)
+        path=self.root/repository.replace("/","-")
+        if not path.exists():
+            staged=path.with_name(path.name+"-"+uuid4().hex+".partial")
+            try:
+                self.command(["git","clone","https://github.com/"+repository,str(staged)])
+                staged.rename(path)
+            finally:
+                if staged.exists():
+                    shutil.rmtree(staged)
+        if not (path/".git").exists():
+            raise RuntimeError(f"Not a Git checkout: {path}")
+        revision=subprocess.check_output(["git","rev-parse","HEAD"],cwd=path,text=True,timeout=15).strip()
+        print(f"Using {repository} at {revision}",flush=True)
+        return path,revision
+
+    def start(self, slug):
+        repository, internal, suffix, recipe=RECIPES[slug]
+        path,revision=self.source(repository)
+        port=free_port()
+        if slug=="snork":
+            binary=path/"target"/"release"/("server.exe" if sys.platform=="win32" else "server")
+            if not binary.is_file():
+                self.command(["cargo","build","--release","--bin","server"],cwd=path)
+            with (self.output/f"{slug}.log").open("w",encoding="utf-8") as log:
+                proc=subprocess.Popen([str(binary),"--host",f"127.0.0.1:{port}"],cwd=path,
+                                      stdout=log,stderr=subprocess.STDOUT)
+            self.stack.callback(self.stop_process,proc)
+        else:
+            if not shutil.which("docker"):
+                raise RuntimeError("Docker is required for managed opponents other than Snork.")
+            dockerfile=path/"Dockerfile"
+            if recipe is None:
+                if not dockerfile.is_file():
+                    raise RuntimeError(f"Missing Dockerfile: {dockerfile}")
+                content=dockerfile.read_bytes()
+            else:
+                content=recipe.encode()
+            key=hashlib.sha256(repository.encode()+revision.encode()+content).hexdigest()[:20]
+            image=f"neural-snake-opponents:{key}"
+            inspected=subprocess.run(["docker","image","inspect",image],stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL,timeout=20)
+            if inspected.returncode:
+                build=["docker","build","-t",image]
+                if recipe is None:
+                    self.command([*build,"-f",str(dockerfile),str(path)])
+                else:
+                    generated=self.output/f"{slug}.Dockerfile"
+                    generated.write_text(recipe,encoding="utf-8")
+                    self.command([*build,"-f",str(generated),str(path)])
+            name=f"neural-snake-{slug}-{uuid4().hex[:12]}"
+            self.stack.callback(self.remove_container,name)
+            self.command(["docker","run","--detach","--rm","--name",name,
+                          "--publish",f"127.0.0.1:{port}:{internal}",
+                          "--log-opt","max-size=10m","--log-opt","max-file=2",
+                          "--env",f"PORT={internal}",image],timeout=90)
+        ref=f"battlesnake:{slug}@http://127.0.0.1:{port}{suffix}"
+        bot=BattlesnakeOpponent(ref)
+        deadline=monotonic()+90
+        while True:
+            self.check_stop()
+            try:
+                bot.check()
+                break
+            except RuntimeError as exc:
+                if monotonic()>=deadline:
+                    raise RuntimeError(f"{slug} failed readiness check: {exc}") from exc
+                sleep(.5)
+        print(f"Opponent ready: {slug} -> {bot.url}",flush=True)
+        return ref
+
+    def resolve(self, refs):
+        resolved=[]
+        for ref in refs:
+            self.check_stop()
+            external=parse_external(ref)
+            if external and external[1]=="auto":
+                ref=self.start(external[0])
+            if parse_external(ref):
+                self.preflight(BattlesnakeOpponent(ref))
+            resolved.append(ref)
+        return resolved
+
+    def preflight(self, bot):
+        # Exercise the actual 15x15 payload, rather than metadata alone.
+        bot.check()
+        game=Game(players=self.players,seed=0)
+        game_id=str(uuid4())
+        bot.start_game(game,1,game_id)
+        try:
+            bot.move_game(game,1,game_id)
+        finally:
+            bot.end_game(game,1,game_id)

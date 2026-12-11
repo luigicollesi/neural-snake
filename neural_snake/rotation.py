@@ -54,7 +54,9 @@ def validate_pools(training, validation, slots):
         external = parse_external(path)
         if external:
             slug, url = external
-            keys = {("slug",slug), ("url",url)}
+            keys = {("slug",slug)}
+            if url != "auto":
+                keys.add(("url",url))
         else:
             # Hash policy payload, not ZIP metadata or optimizer state.
             try:
