@@ -28,10 +28,12 @@ def write_json(path, data):
 
 class Telemetry(BaseCallback):
     """Record real training games, rolling metrics and a safe stop request."""
-    def __init__(self, directory, target_steps, interval=0.25):
+    def __init__(self, directory, target_steps, interval=0.25, goal=None, opponent_names=()):
         super().__init__()
         self.directory = Path(directory)
         self.target_steps = target_steps
+        self.goal = goal
+        self.opponent_names = list(opponent_names)
         self.interval = interval
         self.recent = deque(maxlen=100)
         self.episodes = self.wins = self.deaths = self.draws = 0
@@ -101,6 +103,12 @@ class Telemetry(BaseCallback):
                     mean_reward=sum(x[3] for x in self.recent)/n if n else None,
                     mean_turns=sum(x[4] for x in self.recent)/n if n else None,
                     parameters=sum(p.numel() for p in self.model.policy.parameters()))
+        if self.goal is not None:
+            lineup = self.training_env.get_attr('lineup', indices=0)[0]
+            data.update(match_limit=self.goal.limit, streak=self.goal.streak,
+                        covered=len(self.goal.covered), opponent_count=self.goal.count,
+                        stop_reason=self.goal.reason,
+                        lineup=' / '.join(self.opponent_names[i] for i in lineup) if self.opponent_names else str(lineup))
         if force or now-self.last_history >= 1:
             path = self.directory / "history.csv"
             with path.open("a", newline="", encoding="utf-8") as stream:

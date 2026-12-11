@@ -16,8 +16,8 @@ class Snake:
 
 
 class Game:
-    def __init__(self, size=15, fruit_count=4, max_turns=1000, seed=None):
-        if size < 7 or fruit_count < 0 or max_turns < 1:
+    def __init__(self, size=15, fruit_count=4, max_turns=1000, seed=None, players=4):
+        if players not in (2, 4) or size < 7 or fruit_count < 0 or max_turns < 1:
             raise ValueError("Invalid game configuration")
         self.size = size
         self.fruit_count = fruit_count
@@ -30,7 +30,7 @@ class Game:
         self.snakes = []
         corners = [(2, 2), (size - 3, 2), (2, size - 3), (size - 3, size - 3)]
         self.rng.shuffle(corners)
-        for x, y in corners:
+        for x, y in corners[:players]:
             dx = 1 if x == 2 else -1
             dy = 1 if y == 2 else -1
             if self.rng.randrange(2):
@@ -38,6 +38,7 @@ class Game:
             else:
                 dy = 0
             self.snakes.append(Snake([(x - i*dx, y - i*dy) for i in range(3)]))
+        self.snakes.extend(Snake([], alive=False) for _ in range(4-players))
         self._refill_food()
 
     def _refill_food(self):

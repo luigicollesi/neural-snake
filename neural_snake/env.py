@@ -27,9 +27,13 @@ def observe(game, player):
 
 
 class SnakeEnv(gym.Env):
-    def __init__(self, opponent=None, size=15, max_turns=1000, opponent_pool=None, track_board=False):
+    def __init__(self, opponent=None, size=15, max_turns=1000, opponent_pool=None, track_board=False, players=4, rotation=None, fixed_lineup=None):
         super().__init__()
         self.size = size
+        self.players = players
+        self.rotation = rotation
+        self.fixed_lineup = fixed_lineup
+        self.lineup = ()
         self.track_board = track_board
         self.max_turns = max_turns
         self.opponent = opponent
@@ -42,10 +46,13 @@ class SnakeEnv(gym.Env):
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         self.game = Game(size=self.size, max_turns=self.max_turns,
-                         seed=int(self.np_random.integers(2**32)))
-        if self.opponent_pool:
-            self.episode_opponents = [self.opponent_pool[int(self.np_random.integers(len(self.opponent_pool)))]
-                                      for _ in range(3)]
+                         seed=int(self.np_random.integers(2**32)), players=self.players)
+        if self.rotation is not None or self.fixed_lineup is not None:
+            self.lineup = self.rotation.next() if self.rotation is not None else tuple(self.fixed_lineup)
+            self.episode_opponents = [self.opponent_pool[i] for i in self.lineup] + [None]*(3-len(self.lineup))
+        elif self.opponent_pool:
+            self.lineup = tuple(int(self.np_random.integers(len(self.opponent_pool))) for _ in range(self.players-1))
+            self.episode_opponents = [self.opponent_pool[i] for i in self.lineup] + [None]*(4-self.players)
         return observe(self.game, 0), {}
 
     def step(self, action):
@@ -62,7 +69,7 @@ class SnakeEnv(gym.Env):
         terminated = died or won
         truncated = self.game.finished and not terminated
         info = {"won": won, "died": died, "turns": self.game.turn,
-                "draw": truncated}
+                "draw": truncated, "lineup": self.lineup}
         if self.track_board and (terminated or truncated):
             from .telemetry import snapshot
             info["terminal_board"] = snapshot(self.game)
