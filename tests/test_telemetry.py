@@ -37,6 +37,8 @@ def test_records_real_terminal_and_live_board(tmp_path):
     assert len(matches)==data["episodes"]
     assert all(int(m["survived_turns"])==int(m["turns_played"])-(m["outcome"]=="DEATH") for m in matches)
     assert data["mean_fruits"] is not None
+    assert all(bool(m["death_causes"])==(m["outcome"]=="DEATH") for m in matches)
+    assert data["recent_wall_deaths"]>=0
     assert data["mean_survived_turns"] is not None
 
 

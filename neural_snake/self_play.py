@@ -106,6 +106,7 @@ def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
                   turns_played={str(i):game.snakes[seat].turns_played for seat,i in enumerate(group)},
                   survived_turns={str(i):game.snakes[seat].survived_turns for seat,i in enumerate(group)},
                   fruits_eaten={str(i):game.snakes[seat].fruits_eaten for seat,i in enumerate(group)},
+                  death_causes={str(i):game.snakes[seat].death_causes for seat,i in enumerate(group)},
                   survivors=[i for seat,i in enumerate(group) if game.snakes[seat].alive])
     for i,buffer in buffers.items():
         used = max_turns if buffer.full else buffer.pos

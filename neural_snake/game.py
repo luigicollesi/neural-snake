@@ -15,6 +15,7 @@ class Snake:
     alive: bool = True
     turns_played: int = 0
     fruits_eaten: int = 0
+    death_causes: tuple[str, ...] = ()
 
     @property
     def survived_turns(self):
@@ -89,21 +90,35 @@ class Game:
         for i, body in proposed.items():
             heads.setdefault(body[0], []).append(i)
         dead = set()
+        causes = {i: [] for i in active}
         for i, body in proposed.items():
             x, y = body[0]
             if not (0 <= x < self.size and 0 <= y < self.size):
                 dead.add(i)
-            if body[0] in bodies or self.snakes[i].health <= 0:
+                causes[i].append("wall")
+            if body[0] in bodies:
                 dead.add(i)
+                if body[0] in body[1:]:
+                    previous = self.snakes[i].body
+                    causes[i].append("reverse" if len(previous)>1 and body[0]==previous[1] else "self_body")
+                if any(body[0] in other[1:] for j,other in proposed.items() if j!=i):
+                    causes[i].append("other_body")
+            if self.snakes[i].health <= 0:
+                dead.add(i)
+                causes[i].append("starvation")
         for contenders in heads.values():
             if len(contenders) > 1:
                 longest = max(len(proposed[i]) for i in contenders)
                 leaders = [i for i in contenders if len(proposed[i]) == longest]
-                dead.update(i for i in contenders if len(leaders) != 1 or i != leaders[0])
+                for i in contenders:
+                    if len(leaders) != 1 or i != leaders[0]:
+                        dead.add(i)
+                        causes[i].append("head_to_head")
         for i in active:
             self.snakes[i].body = proposed[i]
             if i in dead:
                 self.snakes[i].alive = False
+                self.snakes[i].death_causes = tuple(causes[i])
                 rewards[i] += DEATH
         self.food.difference_update(eaten)
         survivors = [i for i in active if i not in dead]

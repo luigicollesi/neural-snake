@@ -249,7 +249,7 @@ Cada rede é inicializada independentemente e recebe um checkpoint inicial. A se
 
 ### 3. Qualificação individual
 
-Uma rede por vez enfrenta os adversários externos. A rotação percorre os adversários em grupos de uma ou três cobras, conforme o modo. A rede precisa acumular vitórias consecutivas cuja cobertura inclua todos os adversários de treino. Uma derrota ou empate reinicia a cobertura e a sequência.
+As redes enfrentam os adversários externos em rotação. Cada rede recebe um lote PPO de 256 transições e, se necessário, lotes adicionais até concluir a partida em andamento; isso evita partidas simultâneas nos mesmos serviços externos. Redes qualificadas saem da rotação. Os estados do PPO, a cobertura de vitórias e as métricas de cada rede são preservados. A rotação percorre os adversários em grupos de uma ou três cobras, conforme o modo. A rede precisa acumular vitórias consecutivas cuja cobertura inclua todos os adversários de treino. Uma derrota ou empate reinicia a cobertura e a sequência.
 
 Exemplo: num duelo com seis adversários, vencer quatro adversários consecutivos corresponde a quatro de seis cobertos. Uma derrota zera essa cobertura, mas não apaga os pesos aprendidos.
 
@@ -477,7 +477,7 @@ A interface utiliza um diretório privado temporário da sessão, normalmente ab
 | self_play.csv | Resultados das partidas do Self-Play |
 | validation.json | Resultados agregados da avaliação reservada |
 | A/history.csv etc. | Métricas da qualificação de cada rede |
-| A/matches.csv etc. | Uma linha por partida: adversários, resultado, turnos jogados/sobrevividos, frutas, recompensa, passos e parâmetros |
+| A/matches.csv etc. | Uma linha por partida: adversários, resultado, turnos jogados/sobrevividos, frutas, causas de morte, recompensa, passos e parâmetros |
 | self_play_matches.csv | Uma linha por participante em cada partida de Self-Play |
 | A/growth.csv etc. | Histórico de expansões e verificações de equivalência |
 | A/pruning.csv etc. | Tentativas de redução, parâmetros, avaliações e aceitação |
@@ -610,3 +610,5 @@ Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readt
 
 O projeto é um laboratório experimental: testes automatizados verificam contratos e regressões, não substituem experimentos prolongados. A próxima etapa de pesquisa é comparar configurações com várias seeds e intervalos de confiança, incluindo custo computacional e qualidade do desempenho.
 
+
+O diagnóstico de mortes é exclusivamente observacional: inversão de direção, parede, corpo próprio, corpo adversário, disputa de cabeças e fome. Uma morte pode ter causas simultâneas. Esses dados são registrados nos logs e CSVs, mas não são fornecidos à política, não alteram o tensor de entrada nem a recompensa, e não bloqueiam nenhuma ação.

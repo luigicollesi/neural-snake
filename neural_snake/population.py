@@ -252,7 +252,7 @@ def run_population(args,services,environments):
         with match_history.open("a",newline="",encoding="utf-8") as stream:
             writer=csv.writer(stream)
             if stream.tell()==0:
-                writer.writerow(["cycle","round","arena","model","opponents","outcome","turns_played","survived_turns","fruits_eaten","reward"])
+                writer.writerow(["cycle","round","arena","model","opponents","outcome","turns_played","survived_turns","fruits_eaten","death_causes","reward"])
             for arena,r in enumerate(results,1):
                 for i in r["group"]:
                     name=agent_name(i)
@@ -262,9 +262,10 @@ def run_population(args,services,environments):
                     survived=r["survived_turns"][str(i)]
                     fruits=r["fruits_eaten"][str(i)]
                     reward=r["rewards"][str(i)]
-                    writer.writerow([state["cycle"],state["round"],arena,name,others,outcome,played,survived,fruits,reward])
+                    causes=r["death_causes"][str(i)]
+                    writer.writerow([state["cycle"],state["round"],arena,name,others,outcome,played,survived,fruits,";".join(causes),reward])
                     print(f"[Self-Play] {name} | cycle {state['cycle']} round {state['round']} | {outcome} | "
-                          f"survived {survived}/{played} turns | fruits {fruits} | reward {reward:+.2f} | vs {others}",flush=True)
+                          f"survived {survived}/{played} turns | fruits {fruits} | reward {reward:+.2f} | cause {'+'.join(causes) or '-'} | vs {others}",flush=True)
     # Seeds are independent from the qualification and held-out validation ranges.
     seed = args.seed+2**32
     trends=[RewardTrend(period=state["rounds"]) for _ in models]
@@ -485,13 +486,14 @@ class PopulationTelemetry(Telemetry):
                               trend_matches=min(len(self.trend.samples),self.trend.window),
                               qualifying_win_rate=sum(x[0] for x in self.recent)/len(self.recent) if self.recent else None,
                               mean_survived_turns=sum(x[5] for x in self.recent)/len(self.recent) if self.recent else None,
-                              mean_fruits=sum(x[6] for x in self.recent)/len(self.recent) if self.recent else None)
+                              mean_fruits=sum(x[6] for x in self.recent)/len(self.recent) if self.recent else None,
+                              recent_death_causes={cause:sum(cause in x[7] for x in self.recent) for cause in ("wall","reverse","self_body","other_body","head_to_head","starvation")})
             self.state["arenas"][0]=dict(group=[self.agent["name"]],board=self.board,
                                           occupancy=len({tuple(p) for s in self.board["snakes"] if s["alive"] for p in s["body"]})/self.board["size"]**2)
             self.publish_population()
             now=monotonic()
             if force or now-self.last_log>=2:
-                print(f"[Qualification] {self.agent['name']} | matches {self.goal.matches} | coverage {len(self.goal.covered)}/{self.goal.count} | streak {self.goal.streak} | avg survived {self.agent['mean_survived_turns']} | avg fruits {self.agent['mean_fruits']}",flush=True)
+                print(f"[Qualification] {self.agent['name']} | matches {self.goal.matches} | coverage {len(self.goal.covered)}/{self.goal.count} | streak {self.goal.streak} | avg survived {self.agent['mean_survived_turns']} | avg fruits {self.agent['mean_fruits']} | deaths(last {len(self.recent)}): {self.agent['recent_death_causes']}",flush=True)
                 self.last_log=now
 
 

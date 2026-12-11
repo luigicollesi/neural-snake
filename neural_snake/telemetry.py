@@ -75,17 +75,18 @@ class Telemetry(BaseCallback):
                 survived = int(info["survived_turns"])
                 fruits = int(info["fruits_eaten"])
                 reward = float(info["episode"]["r"])
-                self.recent.append((won,died,draw,reward,turns,survived,fruits))
+                causes=tuple(info["death_causes"])
+                self.recent.append((won,died,draw,reward,turns,survived,fruits,causes))
                 lineup = " / ".join(self.opponent_names[i] for i in info["lineup"]) if self.opponent_names else str(info["lineup"])
                 outcome = "WIN" if won else "DEATH" if died else "DRAW"
                 row = dict(match=self.episodes,model=self.match_log_model,opponents=lineup,
                            outcome=outcome,turns_played=turns,survived_turns=survived,
-                           fruits_eaten=fruits,reward=reward,trained_steps=self.completed_steps,
+                           fruits_eaten=fruits,death_causes=";".join(causes),reward=reward,trained_steps=self.completed_steps,
                            collected_steps=self.num_timesteps,parameters=parameters(self.model))
                 rows.append(row)
                 print(f"[{self.match_log_label}] {self.match_log_model} #{self.episodes} | {outcome} | "
                       f"survived {survived}/{turns} turns | fruits {fruits} | reward {reward:+.2f} | "
-                      f"trained {self.completed_steps} | vs {lineup}",flush=True)
+                      f"cause {'+'.join(causes) or '-'} | trained {self.completed_steps} | vs {lineup}",flush=True)
         if rows:
             with (self.directory/"matches.csv").open("a",newline="",encoding="utf-8") as stream:
                 writer=csv.DictWriter(stream,fieldnames=list(rows[0]))
@@ -131,6 +132,12 @@ class Telemetry(BaseCallback):
                     mean_turns=sum(x[4] for x in self.recent)/n if n else None,
                     mean_survived_turns=sum(x[5] for x in self.recent)/n if n else None,
                     mean_fruits=sum(x[6] for x in self.recent)/n if n else None,
+                    recent_reverse_deaths=sum("reverse" in x[7] for x in self.recent),
+                    recent_wall_deaths=sum("wall" in x[7] for x in self.recent),
+                    recent_self_body_deaths=sum("self_body" in x[7] for x in self.recent),
+                    recent_other_body_deaths=sum("other_body" in x[7] for x in self.recent),
+                    recent_head_to_head_deaths=sum("head_to_head" in x[7] for x in self.recent),
+                    recent_starvation_deaths=sum("starvation" in x[7] for x in self.recent),
                     parameters=parameters(self.model), **ppo_metrics(self.model))
         if self.goal is not None:
             lineup = self.training_env.get_attr('lineup', indices=0)[0]

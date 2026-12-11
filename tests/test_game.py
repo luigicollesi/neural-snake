@@ -82,3 +82,23 @@ def test_metrics_freeze_when_a_snake_dies_before_match_ends():
     g.step([0,0,0,0])
     assert g.snakes[0].turns_played==1 and g.snakes[0].survived_turns==0
     assert g.snakes[1].turns_played==2 and g.snakes[1].survived_turns==2
+
+
+def test_death_diagnostics_do_not_change_rules():
+    g=scenario([(2,2),(1,2),(0,2)],[(8,8),(8,9)])
+    assert g.step([2,0,0,0])==[DEATH,WIN,0,0]
+    assert g.snakes[0].death_causes==("reverse",)
+    assert not g.snakes[1].death_causes
+    g=scenario([(0,1),(1,1)],[(8,8),(8,9)])
+    g.snakes[0].health=1
+    assert g.step([2,0,0,0])==[DEATH,WIN,0,0]
+    assert set(g.snakes[0].death_causes)=={"wall","starvation"}
+    g=scenario([(2,2),(2,3),(3,3),(3,2),(4,2)],[(8,8),(8,9)])
+    assert g.step([3,0,0,0])==[DEATH,WIN,0,0]
+    assert g.snakes[0].death_causes==("self_body",)
+    g=scenario([(2,2),(1,2)],[(4,2),(5,2)])
+    assert g.step([3,2,0,0])==[DEATH,DEATH,0,0]
+    assert g.snakes[0].death_causes==g.snakes[1].death_causes==("head_to_head",)
+    g=scenario([(2,2),(1,2)],[(3,3),(3,2),(4,2)])
+    assert g.step([3,1,0,0])==[DEATH,WIN,0,0]
+    assert g.snakes[0].death_causes==("other_body",)
