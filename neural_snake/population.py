@@ -40,7 +40,7 @@ def run(args):
     models = []
     state = dict(phase="qualification", players=args.players, seed=args.seed,
                  agents=[dict(name=agent_name(i),status="pending",matches=0,covered=0,
-                              wins=0,draws=0,full_draws=0,self_matches=0,reward=0.0)
+                              wins=0,draws=0,deaths=0,full_draws=0,self_matches=0,reward=0.0,steps=0,saved_steps=0)
                          for i in range(count)], opponent_count=len(training),
                  cycle=0,round=0,rounds=len(schedule(args.players)), arenas=[None,None],
                  active_agent=None, verification=None, reason=None, training=list(args.opponent),
@@ -51,7 +51,9 @@ def run(args):
     def save_models():
         for i,m in enumerate(models):
             atomic_save(m,output/f"model_{agent_name(i)}.zip")
+            state["agents"][i]["saved_steps"]=m.num_timesteps
     def finish(reason):
+        state["active_agent"] = None
         state["reason"] = reason
         state["phase"] = "completed" if reason=="full_board_verified" else "stopped"
         publish()
@@ -79,6 +81,7 @@ def run(args):
                                       [opponent_name(p) for p in args.opponent])
         reason = train_matches(model,monitor,goal,directory)
         atomic_save(model,output/f"model_{agent_name(i)}.zip")
+        agent["saved_steps"]=model.num_timesteps
         model.get_env().close()
         agent["status"] = "qualified" if reason=="all_opponents_beaten" else reason
         publish()
@@ -136,12 +139,15 @@ def run(args):
                     a=state["agents"][i]
                     a["self_matches"]+=1
                     a["wins"]+=int(result["winner"]==i)
-                    a["draws"]+=int(result["winner"] is None)
+                    a["deaths"]+=int(i not in result["survivors"])
+                    a["draws"]+=int(result["winner"] is None and i in result["survivors"])
+                    a["steps"]=models[i].num_timesteps
                     a["full_draws"]+=int(result["full_board_draw"])
                     a["reward"]+=result["rewards"][str(i)]
             log_round(results)
             publish()
         save_models()
+        publish()
         if stop.exists():
             break
         if not cycle_full:
@@ -186,6 +192,9 @@ def run(args):
             write_json(output/"validation.json",reports)
         if stop.exists():
             break
+        if len(reports)!=count or not all(r["complete"] for r in reports.values()):
+            finish("validation_incomplete")
+            return
         finish("full_board_verified")
         return
     save_models()

@@ -1,9 +1,8 @@
-from collections import Counter
 from itertools import combinations
 import tempfile
 import zipfile
 
-import numpy as np
+import pytest
 import torch
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.logger import configure
@@ -62,6 +61,9 @@ def test_two_matches_learn_independently_after_round(tmp_path):
     for m,weights in zip(models,before):
         assert m.num_timesteps==0
         assert all(torch.equal(v,m.policy.state_dict()[k]) for k,v in weights.items())
+    with pytest.raises(ValueError,match="every model"):
+        update_round(models,{0:buffers[0]})
+    assert all(m.num_timesteps==0 for m in models)
     update_round(models,buffers)
     for m in models:
         assert m.num_timesteps>0 and m._n_updates>0

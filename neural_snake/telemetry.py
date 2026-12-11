@@ -16,7 +16,7 @@ class StopAtBoundary(Exception):
 
 def snapshot(game):
     return {"size": game.size, "turn": game.turn, "winner": game.winner,
-            "finished": game.finished, "food": sorted(game.food),
+            "finished": game.finished, "full_board_draw": game.full_board_draw, "food": sorted(game.food),
             "snakes": [{"body": s.body[:], "alive": s.alive, "health": s.health}
                        for s in game.snakes]}
 

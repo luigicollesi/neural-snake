@@ -42,3 +42,12 @@ def test_frozen_pool_is_fixed_per_episode():
     assert env.episode_opponents == selected
     env.reset(seed=17)
     assert env.episode_opponents == selected
+
+
+def test_duel_same_opponent_slot_for_both_seats():
+    env = SnakeEnv(players=2)
+    first,_ = env.reset(seed=42)
+    second = observe(env.game,1)
+    assert np.array_equal(first[:3],second[3:6])
+    assert np.array_equal(first[3:6],second[:3])
+    assert not first[6:12].any() and not second[6:12].any()

@@ -9,12 +9,12 @@ from .game import Game
 
 
 def observe(game, player):
-    # Four slots: own snake first, then opponents in cyclic order.
+    # Four slots: own snake first, then actual participants in cyclic order.
     # Per slot: head, ordered body (1 at head, decreasing toward tail), health.
     # Last plane: fruit. Zero planes represent dead snakes.
     board = np.zeros((13, game.size, game.size), dtype=np.float32)
-    for slot in range(4):
-        snake = game.snakes[(player + slot) % 4]
+    for slot in range(game.players):
+        snake = game.snakes[(player + slot) % game.players]
         if not snake.alive:
             continue
         offset = slot * 3

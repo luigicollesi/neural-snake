@@ -71,6 +71,8 @@ def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
 
 def update_round(models, buffers):
     """Update only after collecting every participant's on-policy experience."""
+    if set(buffers) != set(range(len(models))) or any(not b.full for b in buffers.values()):
+        raise ValueError("A round requires one complete trajectory for every model")
     for i,buffer in buffers.items():
         model = models[i]
         model.rollout_buffer = buffer
