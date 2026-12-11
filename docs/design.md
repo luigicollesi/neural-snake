@@ -1,30 +1,67 @@
-# Rules and research contract
+# Contratos técnicos e operação
 
-## Rules (v0.1)
+Este documento complementa o [README](../README.md), que descreve o fluxo e os algoritmos vigentes na versão 0.7.3. Não é uma especificação de funcionalidades planejadas.
 
-Board 15×15; four length-three snakes start at shuffled corners with random inward orientation. All four submit an absolute direction at each tick. Reverse is allowed by the API and normally causes self-collision. No action mask or pathfinding. Food is maintained at four cells when space permits. Health starts at 100, decreases by one each turn and resets to 100 on eating. Food is consumed and growth occurs before collision resolution, including when a snake dies that turn. Rewards add: fruit +0.1, death -10, sole surviving winner +10. No other rewards. Moving into any proposed non-head segment kills; a vacated tail is safe unless another collision occurs. Head-to-head: unique longest proposed body survives the head contest; tied longest kills all contenders. Other collision rules still apply independently. Dead bodies disappear after simultaneous resolution. A 1000-turn cap with multiple survivors is a draw (Gymnasium truncation for living agents). Death or victory terminates that agent's episode. No extra survival or opponent-death rewards.
+## Contratos do simulador
 
-## Experiments
+- Coordenadas (x, y); ações absolutas na ordem cima, baixo, esquerda, direita. O motor recebe quatro ações mesmo nos duelos, com posições não utilizadas inativas.
+- O movimento, o crescimento e a saúde são calculados antes da resolução simultânea das colisões. Qualquer cabeça em um segmento não-cabeça proposto é eliminada. Cabeças concorrentes com comprimentos empatados no máximo são eliminadas; a regra de cabeça a cabeça não anula outras colisões. A fruta pode ser consumida no turno fatal.
+- Um empate integral exige a sobrevivência de todos os participantes originais e ocupação de todas as células. O limite de 1.000 turnos não conta como empate integral por si só. Para agentes vivos, o encerramento pelo limite técnico é tratado como truncamento e permite bootstrap do Critic; morte e vitória encerram o episódio do agente.
+- Observações e recompensas são compartilhadas pelos diferentes modos de treino. Não se introduzem máscaras de ações, conhecimento estratégico programado ou supervisão por um adversário.
 
-1. Validate deterministic game rules and observation consistency; measure simulator throughput.
-2. Train a small PPO policy against random actions, a deliberately weak sanity baseline.
-3. Add frozen checkpoint opponents and later a diverse historical pool; use held-out seeds/opponents. Report win rate, uncertainty and match counts, not classification accuracy.
-4. Compare wider/deeper CNNs and function-preserving expansion (Net2Net); verify outputs before fine-tuning. Compare against independently trained small policies with matched budgets.
-5. Remove entire neurons/channels and physically resize dependent tensors; fine-tune with only original rewards. Preserve immutable champion. Validate non-inferiority on held-out competition with confidence intervals and measure parameter count, batch-one CPU latency and memory.
-6. Export actor-only policy and measure again. Do not claim global minimality or zero loss from finite tests.
+## Contratos de aprendizado e transformação
 
-Version 0.2 provides explicit growth/pruning commands, a frozen-opponent pool accessible from CLI and Actions, paired comparison and actor-only export. Automatic plateau detection, league management and iterative architecture search remain future work. Random opponents can die quickly: their win rate is not evidence of sophisticated strategy. A finite evaluation budget cannot guarantee equivalent performance. The observation deliberately contains only game-state information, without engineered strategy features.
+- O PPO é on-policy: os pesos ficam fixos durante a coleta de um lote e suas trajetórias são usadas em uma única rodada de otimização. A coleta de qualificação pode cruzar episódios; o Self-Play acumula trajetórias completas com GAE independente por episódio.
+- O crescimento ocorre após uma atualização completa. A função inicial é verificada por logits e valores, incluindo estados reais amostrados, e o ambiente e o contador de passos não são reiniciados. O otimizador é reconstruído em função das dimensões.
+- A poda populacional usa ranking de contribuição funcional; a poda manual mantém ranking por norma L2 de entrada. A redução física preserva profundidade, ajusta os tensores dependentes e reinicializa o otimizador. Os modelos congelados permanecem inalterados durante o ajuste fino.
+- A comparação manual usa win rate e correção Bonferroni entre matchups; a poda populacional usa empate integral e auditoria pareada conservadora, com referência anterior à poda. A busca sequencial é local. A validação externa não é usada para escolher candidatos.
+- Não é possível concluir equivalência universal a partir de um intervalo de confiança finito. Os limiares, larguras e orçamentos são escolhas experimentais, sujeitas a validação empírica.
 
-Training on Actions is bounded and manual; use self-hosted runners for sustained compute. No automatic infinite resubmission.
+## Gerenciador de adversários
 
-## Resize contract
+O cache padrão no Linux é ~/.cache/snake-zoo/repos (ou XDG_CACHE_HOME/snake-zoo/repos). Use NEURAL_SNAKE_OPPONENT_CACHE para alterar o caminho. O gerenciador clona repositórios ausentes e reutiliza os checkouts existentes sem reset ou atualização automática. Registra o commit e os comandos de preparação. A chave das imagens Docker inclui a revisão e o conteúdo da receita; não representa uma cadeia de dependências integralmente fixada.
 
-Growth duplicates filters/features and divides outgoing weights by multiplicity. Appended equal-width identity convolutions preserve nonnegative ReLU outputs. Verify logits and critic values. Pruning ranks incoming weights by L2 norm and physically slices all dependent tensors. No masks remain. The optimizer is reset. The gate compares the candidate with an immutable champion using paired seeds and conservative exact binomial bounds on discordant outcomes with Bonferroni correction across matchups. It checks win rate and CPU median actor latency, not Elo or universal equivalence. Shared-runner timing is noisy; confirm on target hardware. Use separate held-out seeds and opponents for final confirmation.
+As receitas estão em [opponent_manager.py](../neural_snake/opponent_manager.py). Compatibilidades locais:
 
-## Audit 0.2.2
+| Adversário | Preparação |
+| --- | --- |
+| Robosnake | Dockerfile original; ping e coordenadas legadas |
+| Snork | Binário nativo de release existente ou cargo build --release --bin server |
+| Snek | Dockerfile gerado com DISABLE_BOOTSNAP_COMPILE_CACHE=1 para evitar a falha do cache de instruções do Bootsnap 1.7.5 no Ruby 3.0 |
+| Caterpillar | Debian Bookworm, atualização/instalação APT combinadas, CMake em Release, bibliotecas de runtime e checagem de linking; correção pontual de referência inválida ao pescoço em move_comparator.cpp na cópia do container. Os testes originais permanecem ativos |
+| Untimely Neglected Wearable / Nessegrev Expert / Poogers | Receitas geradas para Python, Java/Maven e Node, respectivamente |
+| Hovering Hobbs / Improbable Irene | Dockerfile original e rotas HTTP próprias |
 
-CheckpointCallback saved during rollout collection before PPO updates; the new callback saves at the next rollout start and at training end. The regression test observes zero updates at the old step-8 save point and one update in the recovered step-8 checkpoint. Atomic replacement protects against partially written model archives. Recovery chooses the highest complete numbered checkpoint only when a valid final archive is unavailable. Existing experiment output directories are protected. Explicit champion selection must fail if the artifact has no final model, instead of changing the reference. PPO rounds step requests to full rollouts; record actual steps in the manifest. No game rules or rewards changed.
+As correções de compatibilidade são aplicadas ao Dockerfile gerado e, no caso da referência inválida do Caterpillar, ao código copiado dentro da imagem. O checkout persistente não é modificado pelo gerenciador.
 
-## Maintenance 0.4.1
+Os serviços gerenciados utilizam portas locais escolhidas automaticamente. A API é testada por metadata (ou ping legado) e uma sequência start/move/end no ambiente 15 × 15. Respostas inválidas ou falhas abortam a sessão. Os serviços manuais não são iniciados nem encerrados pelo aplicativo.
 
-The standard and match-budget trainers share a PPO factory, architecture configuration, frozen-opponent adapter and checkpoint callback. Evaluation, comparison and held-out validation share the deterministic learner episode runner; each caller retains its original seed schedule. The exact match-budget collector remains separate because standard SB3 learn uses a step budget and fixed rollouts. Rewards, game rules, checkpoint shape, CLI and workflow inputs are unchanged. No dependency upgrade.
+A limpeza tenta encerrar partidas mesmo em falhas de start/end, remove containers próprios e volumes anônimos, e encerra processos nativos usando grupos de processos POSIX (taskkill best-effort no Windows). Uma morte abrupta do processo ou falha do daemon pode deixar serviços órfãos. Consulte:
+
+~~~bash
+docker info
+docker ps --filter name=neural-snake-
+~~~
+
+Não remova indiscriminadamente containers ou caches que pertençam a outros projetos. Em caso de falha de compilação, preserve o train.log, verifique o adversário e a etapa que falhou e reutilize os layers existentes quando possível. A preparação dos adversários reservados acontece apenas ao começar a validação; uma falha de dependências nessa etapa pode ocorrer depois de um treinamento longo.
+
+## Persistência e telemetria
+
+O armazenamento temporário da interface não é um backup permanente. Os checkpoints são gravados em arquivos temporários antes da substituição do destino. O salvamento é atômico por arquivo, não uma transação única de toda a população. A recuperação seleciona arquivos completos; no modo populacional, pode selecionar o checkpoint válido com mais passos, registrando sua origem no manifesto. Após uma falha abrupta, membros exportados podem corresponder a instantes diferentes.
+
+O modo CLI individual protege diretórios de saída com checkpoints existentes, recupera o maior checkpoint periódico válido quando não há arquivo final válido e permite retomar a política/otimizador. A sessão populacional exige um novo diretório e não implementa retomada integral.
+
+A UI lê mudanças na telemetria a cada 250 ms. O console lê no máximo 32 KiB por vez e mantém até 240 linhas, com limite adicional de caracteres. O treinador publica os últimos destaques por categoria e por rede, normalmente no máximo uma vez por segundo, com flush nas transições de fase. Não se acumula uma fila de todos os eventos. O histórico completo de treinamento e os relatórios podem crescer no disco; a memória de observações de calibração e os buffers de replay visual são limitados.
+
+As variáveis ppo em population.json e as colunas de history.csv incluem os diagnósticos de otimização. O campo pending_steps contabiliza transições ainda em coleta. Os logs e métricas indicam estado recente; não implicam durabilidade de cada atualização antes de um checkpoint.
+
+## Plano experimental
+
+1. Confirmar invariantes do motor e medir throughput do simulador e consumo de recursos.
+2. Comparar treino individual contra baselines aleatórios e congelados, sem concluir força competitiva apenas por vitórias fáceis.
+3. Comparar PPO de arquitetura fixa, crescimento adaptativo e alternativas com o mesmo orçamento de transições, várias seeds e adversários reservados.
+4. Investigar estagnação considerando recompensa, exploração, plasticidade e métricas do Critic.
+5. Comparar ranking por magnitude e por contribuição funcional sob o mesmo protocolo de poda, com referência original imutável e confirmação coletiva independente.
+6. Medir parâmetros, latência de inferência unitária, memória e desempenho antes/depois da exportação do Actor no hardware de destino.
+
+O CI é uma proteção contra regressões de implementação, não uma prova de convergência. Os workflows de treino e resize são manuais e limitados; não há reenvio automático de jobs infinitos. Consulte as referências científicas no README.
