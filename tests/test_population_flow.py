@@ -11,6 +11,13 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
     args=SimpleNamespace(output=tmp_path,players=2,seed=42,channels=[4],features=8,
                          matches=2,opponent=["train1","train2"],validation=["heldout"],
                          validation_rounds=1)
+    observed=[]
+    original_write=population.write_json
+    def capture(path,data):
+        if path.name=="population.json":
+            observed.append(json.loads(json.dumps(data)))
+        original_write(path,data)
+    monkeypatch.setattr(population,"write_json",capture)
     calls={"qualify":0,"learn":0,"verify":0,"update":0,"validate":0}
     class Model:
         num_timesteps=0
@@ -53,6 +60,11 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
     population.run(args)
     state=json.loads((tmp_path/"population.json").read_text())
     assert calls["qualify"]==4
+    preparation=[x["setup"]["done"] for x in observed if x["phase"]=="preparation" and x["setup"]]
+    assert preparation==[0,0,1,1,2]
+    initialized=[x["initialized"] for x in observed if x["phase"]=="initialization"]
+    assert initialized==[0,1,2,3,4]
+    assert all((tmp_path/f"model_{name}.zip").exists() for name in "ABCD")
     if scenario=="unqualified":
         assert state["reason"]=="qualification_incomplete"
         assert calls["learn"]==calls["verify"]==calls["validate"]==0

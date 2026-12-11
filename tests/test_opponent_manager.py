@@ -34,6 +34,8 @@ def test_existing_snork_binary_reused_and_owned_process_closed(tmp_path,monkeypa
     monkeypatch.setattr(manager,"source",lambda repo:(path,"revision"))
     monkeypatch.setattr(manager,"command",lambda *a,**kw:pytest.fail("Must reuse compiled server"))
     calls=[]
+    stages=[]
+    manager.on_stage=stages.append
     proc=SimpleNamespace(poll=lambda:None)
     def spawn(args,**kwargs):
         calls.append(args)
@@ -45,6 +47,7 @@ def test_existing_snork_binary_reused_and_owned_process_closed(tmp_path,monkeypa
     with manager:
         ref=manager.start("snork")
         assert ref=="battlesnake:snork@http://127.0.0.1:8103"
+        assert stages==["source","build","launch","api"]
         assert calls==[[str(binary),"--host","127.0.0.1:8103"]]
     assert calls[-1] is proc
 

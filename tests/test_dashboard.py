@@ -72,6 +72,13 @@ def test_dashboard_real_widgets(monkeypatch,tmp_path):
         app.draw_arenas()
         assert all(app.playback(name)["clip"]["kind"]=="fruit" for name in "ABCDEFGH")
         app.draw_chart()
+        app.directory=tmp_path
+        (tmp_path/"train.log").write_text("[Setup] test ready\n"*500)
+        app.update_log()
+        assert int(app.console.index("end-1c").split(".")[0])<=dashboard.LOG_LINES
+        assert "test ready" in app.console.get("1.0","end")
+        app.update_log()
+        app.directory=None
         app.set_phase("self_play")
         assert app.last_phase=="self_play"
         assert app.process is None
@@ -86,3 +93,45 @@ def test_clip_selection_does_not_starve_rare_event():
     assert dashboard.next_clip(events,{"win":4})["kind"]=="death"
     assert dashboard.next_clip(events,{"win":4,"death":99})["kind"]=="fruit"
     assert dashboard.next_clip(events,{"win":4,"death":99,"fruit":100}) is None
+
+
+def test_measured_setup_and_member_progress():
+    agents=[dict(name="A",status="qualified",covered=2),dict(name="B",status="training",covered=1)]
+    data=dict(phase="preparation",agents=agents,setup=dict(done=3,total=10),opponent_count=2,rounds=3)
+    assert dashboard.phase_progress(data,{})[:2]==(3,10)
+    data.update(phase="initialization",initialized=1)
+    assert dashboard.phase_progress(data,{})[:2]==(1,2)
+    assert dashboard.member_progress(data,agents[0]).startswith("100%")
+    assert dashboard.member_progress(data,agents[1]).startswith("0%")
+    data["phase"]="qualification"
+    assert dashboard.phase_progress(data,{})[:2]==(3,4)
+    assert dashboard.member_progress(data,agents[1]).startswith("50%")
+    agents[1]["covered"]=0
+    assert dashboard.phase_progress(data,{})[:2]==(2,4)
+    data.update(phase="self_play",cycle_integrals=1,round=3,completed_rounds=3)
+    assert dashboard.phase_progress(data,{})[:2]==(1,6)
+    data.update(phase="validation_setup",setup=dict(done=2,total=5))
+    assert dashboard.phase_progress(data,{})[:2]==(2,5)
+    data.update(phase="validation",validation_progress={"A":{"done":3,"total":4},"B":{"done":0,"total":4}})
+    assert dashboard.phase_progress(data,{})[:2]==(3,8)
+    assert dashboard.member_progress(data,agents[0]).startswith("75%")
+
+
+def test_console_reads_only_new_bytes_and_caps_backlog(tmp_path):
+    path=tmp_path/"train.log"
+    path.write_bytes(b"\x1b[31mfirst\x1b[0m\r\n")
+    pos,text=dashboard.read_log_chunk(path,0)
+    assert text=="first\n"
+    assert dashboard.read_log_chunk(path,pos)==(pos,"")
+    with path.open("ab") as stream:
+        stream.write(b"second\n")
+    pos,text=dashboard.read_log_chunk(path,pos)
+    assert text=="second\n"
+    with path.open("ab") as stream:
+        stream.write(b"x"*100000)
+    end,text=dashboard.read_log_chunk(path,pos,limit=128)
+    assert end==path.stat().st_size
+    assert text.endswith("x"*128)
+    assert len(text)<250
+    path.write_text("new\n")
+    assert dashboard.read_log_chunk(path,end)[1]=="new\n"
