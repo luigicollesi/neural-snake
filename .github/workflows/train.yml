@@ -1,0 +1,79 @@
+name: Train model
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: Additional agent steps (1024 to 1000000)
+        type: number
+        default: 16384
+      seed:
+        description: Random seed
+        type: number
+        default: 42
+      resume_run_id:
+        description: Previous training run ID (optional)
+        type: string
+        default: ''
+      frozen_opponent:
+        description: Use resumed model as a frozen opponent
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: neural-snake-training
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q
+      - name: Retrieve previous checkpoint
+        if: inputs.resume_run_id != ''
+        uses: actions/download-artifact@v5
+        with:
+          name: training
+          path: resume
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_run_id }}
+      - name: Train
+        env:
+          STEPS: ${{ inputs.steps }}
+          SEED: ${{ inputs.seed }}
+          RESUME_ID: ${{ inputs.resume_run_id }}
+          FROZEN: ${{ inputs.frozen_opponent }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$STEPS" =~ ^[0-9]+$ && "$SEED" =~ ^[0-9]+$ ]]
+          (( STEPS >= 1024 && STEPS <= 1000000 && SEED <= 2147483647 ))
+          args=(--steps "$STEPS" --seed "$SEED" --output runs/training)
+          if [[ -n "$RESUME_ID" ]]; then
+            args+=(--resume resume/model.zip)
+          fi
+          if [[ "$FROZEN" == true ]]; then
+            [[ -n "$RESUME_ID" ]]
+            args+=(--opponent resume/model.zip)
+          fi
+          python -m neural_snake.train "${args[@]}"
+      - name: Evaluate
+        run: python -m neural_snake.evaluate runs/training/model.zip --games 100 --output runs/training/metrics.json
+      - name: Record dependencies
+        if: always()
+        run: |
+          mkdir -p runs/training
+          python -m pip freeze > runs/training/requirements-resolved.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: training
+          path: runs/training/
+          retention-days: 30

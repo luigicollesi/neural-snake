@@ -1,0 +1,18 @@
+# Rules and research contract
+
+## Rules (v0.1)
+
+Board 15×15; four length-three snakes start at shuffled corners with random inward orientation. All four submit an absolute direction at each tick. Reverse is allowed by the API and normally causes self-collision. No action mask or pathfinding. Food is maintained at four cells when space permits. Health starts at 100, decreases by one each turn and resets to 100 on eating. Food is consumed and growth occurs before collision resolution, including when a snake dies that turn. Rewards add: fruit +0.1, death -10, sole surviving winner +10. No other rewards. Moving into any proposed non-head segment kills; a vacated tail is safe unless another collision occurs. Head-to-head: unique longest proposed body survives the head contest; tied longest kills all contenders. Other collision rules still apply independently. Dead bodies disappear after simultaneous resolution. A 1000-turn cap with multiple survivors is a draw (Gymnasium truncation for living agents). Death or victory terminates that agent's episode. No extra survival or opponent-death rewards.
+
+## Experiments
+
+1. Validate deterministic game rules and observation consistency; measure simulator throughput.
+2. Train a small PPO policy against random actions, a deliberately weak sanity baseline.
+3. Add frozen checkpoint opponents and later a diverse historical pool; use held-out seeds/opponents. Report win rate, uncertainty and match counts, not classification accuracy.
+4. Compare wider/deeper CNNs and function-preserving expansion (Net2Net); verify outputs before fine-tuning. Compare against independently trained small policies with matched budgets.
+5. Remove entire neurons/channels and physically resize dependent tensors; fine-tune with only original rewards. Preserve immutable champion. Validate non-inferiority on held-out competition with confidence intervals and measure parameter count, batch-one CPU latency and memory.
+6. Export actor-only policy and measure again. Do not claim global minimality or zero loss from finite tests.
+
+The first version provides a single learner and optional one frozen opponent, not a league, dynamic expansion or pruning. Random opponents can die quickly: their win rate is not evidence of sophisticated strategy. A finite evaluation budget cannot guarantee equivalent performance. The observation deliberately contains only game-state information, without engineered strategy features.
+
+Training on Actions is bounded and manual; use self-hosted runners for sustained compute. No automatic infinite resubmission.

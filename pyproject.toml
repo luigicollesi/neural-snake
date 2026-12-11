@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neural-snake"
+version = "0.1.0"
+description = "Competitive Snake reinforcement learning and compression research"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["stable-baselines3==2.9.2", "numpy>=1.26,<3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+include = ["neural_snake*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
