@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -29,6 +30,23 @@ RECIPES = {
     "hovering-hobbs": ("coreyja/battlesnake-rs",8000,"/hovering-hobbs",None),
     "improbable-irene": ("coreyja/battlesnake-rs",8000,"/improbable-irene",None),
 }
+
+ 
+def dockerfile_content(slug, path, recipe):
+    if recipe is not None:
+        return recipe.encode()
+    if not path.is_file():
+        raise RuntimeError(f"Missing Dockerfile: {path}")
+    content=path.read_bytes()
+    if slug=="snek" and b"DISABLE_BOOTSNAP_COMPILE_CACHE" not in content:
+        # Bootsnap 1.7.5 cannot serialize some instruction sequences on Ruby 3.0.
+        # Keep the locked dependencies and upstream strategy unchanged.
+        # Insert after dependency installation so previous build layers can be reused.
+        pattern=rb"(?m)^RUN[ \t]+(?:\\\r?\n[ \t]*)?bundle exec rake assets:precompile[ \t]*\r?$"
+        content, count = re.subn(pattern,lambda m:b"ENV DISABLE_BOOTSNAP_COMPILE_CACHE=1\n"+m.group(),content,count=1)
+        if count!=1:
+            raise RuntimeError("Snek Dockerfile changed; cannot apply Bootsnap compatibility fix safely")
+    return content
 
 
 class StartupCancelled(Exception):
@@ -169,23 +187,18 @@ class OpponentManager:
             if not shutil.which("docker"):
                 raise RuntimeError("Docker is required for managed opponents other than Snork.")
             dockerfile=path/"Dockerfile"
-            if recipe is None:
-                if not dockerfile.is_file():
-                    raise RuntimeError(f"Missing Dockerfile: {dockerfile}")
-                content=dockerfile.read_bytes()
-            else:
-                content=recipe.encode()
+            content=dockerfile_content(slug,dockerfile,recipe)
             key=hashlib.sha256(repository.encode()+revision.encode()+content).hexdigest()[:20]
             image=f"neural-snake-opponents:{key}"
             inspected=subprocess.run(["docker","image","inspect",image],stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL,timeout=20)
             if inspected.returncode:
                 build=["docker","build","-t",image]
-                if recipe is None:
+                if recipe is None and content==dockerfile.read_bytes():
                     self.command([*build,"-f",str(dockerfile),str(path)])
                 else:
                     generated=self.output/f"{slug}.Dockerfile"
-                    generated.write_text(recipe,encoding="utf-8")
+                    generated.write_bytes(content)
                     self.command([*build,"-f",str(generated),str(path)])
             name=f"neural-snake-{slug}-{uuid4().hex[:12]}"
             self.stack.callback(self.remove_container,name)

@@ -149,3 +149,26 @@ def test_stop_process_signals_group_even_if_parent_has_exited(monkeypatch):
     monkeypatch.setattr(opponent_manager.os,"killpg",lambda pid,sig:calls.append((pid,sig)))
     OpponentManager.stop_process(proc)
     assert calls==[(12345,signal.SIGTERM),(12345,signal.SIGKILL)]
+
+
+@pytest.mark.parametrize("instruction",["RUN   bundle exec rake assets:precompile",
+                                        "RUN \\\n  bundle exec rake assets:precompile"])
+def test_snek_bootsnap_fix_keeps_upstream_unchanged(tmp_path,instruction):
+    from neural_snake.opponent_manager import dockerfile_content
+    path=tmp_path/"Dockerfile"
+    original=("FROM ruby:3.0\nRUN bundle install\nADD . ./\n"+instruction+"\nCMD [\"server\"]\n").encode()
+    path.write_bytes(original)
+    fixed=dockerfile_content("snek",path,None)
+    assert fixed==original.replace(instruction.encode(),b"ENV DISABLE_BOOTSNAP_COMPILE_CACHE=1\n"+instruction.encode())
+    assert path.read_bytes()==original
+    assert dockerfile_content("robosnake",path,None)==original
+    path.write_bytes(fixed)
+    assert dockerfile_content("snek",path,None)==fixed
+
+
+def test_snek_unknown_dockerfile_fails_explicitly(tmp_path):
+    from neural_snake.opponent_manager import dockerfile_content
+    path=tmp_path/"Dockerfile"
+    path.write_text("FROM ruby:3.0\n")
+    with pytest.raises(RuntimeError,match="changed"):
+        dockerfile_content("snek",path,None)
