@@ -20,3 +20,7 @@ Training on Actions is bounded and manual; use self-hosted runners for sustained
 ## Resize contract
 
 Growth duplicates filters/features and divides outgoing weights by multiplicity. Appended equal-width identity convolutions preserve nonnegative ReLU outputs. Verify logits and critic values. Pruning ranks incoming weights by L2 norm and physically slices all dependent tensors. No masks remain. The optimizer is reset. The gate compares the candidate with an immutable champion using paired seeds and conservative exact binomial bounds on discordant outcomes with Bonferroni correction across matchups. It checks win rate and CPU median actor latency, not Elo or universal equivalence. Shared-runner timing is noisy; confirm on target hardware. Use separate held-out seeds and opponents for final confirmation.
+
+## Audit 0.2.2
+
+CheckpointCallback saved during rollout collection before PPO updates; the new callback saves at the next rollout start and at training end. The regression test observes zero updates at the old step-8 save point and one update in the recovered step-8 checkpoint. Atomic replacement protects against partially written model archives. Recovery chooses the highest complete numbered checkpoint only when a valid final archive is unavailable. Existing experiment output directories are protected. Explicit champion selection must fail if the artifact has no final model, instead of changing the reference. PPO rounds step requests to full rollouts; record actual steps in the manifest. No game rules or rewards changed.

@@ -7,9 +7,9 @@ import platform
 import numpy as np
 import torch
 from stable_baselines3 import PPO
-from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
 
+from .checkpoint import UpdatedCheckpoint, atomic_save, prepare_output
 from .env import SnakeEnv
 from .network import SnakeCNN
 
@@ -28,7 +28,7 @@ def main():
     if args.steps < 1 or args.envs < 1 or args.features < 1 or min(args.channels) < 1:
         p.error("steps, envs and architecture sizes must be positive")
     torch.set_num_threads(2)
-    args.output.mkdir(parents=True, exist_ok=True)
+    prepare_output(args.output)
     frozen = [PPO.load(path, device="cpu") for path in args.opponent]
     pool = [lambda obs, policy=policy: policy.predict(obs, deterministic=False)[0]
             for policy in frozen]
@@ -45,13 +45,13 @@ def main():
                         features_extractor_kwargs=dict(channels=tuple(args.channels),
                                                        features_dim=args.features),
                         normalize_images=False, net_arch=dict(pi=[], vf=[])))
-    callback = CheckpointCallback(save_freq=max(1, 8192 // args.envs),
-                                  save_path=str(args.output / "checkpoints"),
-                                  name_prefix="ppo")
+    callback = UpdatedCheckpoint(args.output / "checkpoints")
+    starting_steps = model.num_timesteps
     model.learn(total_timesteps=args.steps, callback=callback,
                 reset_num_timesteps=not bool(args.resume))
-    model.save(args.output / "model")
+    atomic_save(model, args.output / "model.zip")
     manifest = {"steps": model.num_timesteps, "requested_additional_steps": args.steps,
+                "actual_additional_steps": model.num_timesteps - starting_steps,
                 "seed": args.seed, "envs": args.envs,
                 "resumed_from": str(args.resume) if args.resume else None,
                 "opponents": [str(path) for path in args.opponent] or ["random"],

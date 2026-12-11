@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from stable_baselines3 import PPO
 
+from .checkpoint import atomic_save, prepare_output
 from .env import SnakeEnv
 from .network import SnakeCNN
 
@@ -125,6 +126,7 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
     torch.set_num_threads(2)
+    prepare_output(args.output)
     source = PPO.load(args.source, device="cpu")
     candidate = resize(source, args.channels, args.features, args.mode, args.seed)
     errors = output_errors(source, candidate, args.seed)
@@ -133,8 +135,7 @@ def main():
         raise RuntimeError(f"Growth failed equivalence test: {errors}")
     if args.mode == "prune" and parameters(candidate) >= parameters(source):
         raise RuntimeError("Pruning did not reduce parameters")
-    args.output.mkdir(parents=True, exist_ok=True)
-    candidate.save(args.output / "model")
+    atomic_save(candidate, args.output / "model.zip")
     report = dict(mode=args.mode, source=str(args.source), source_arch=dimensions(source),
                   candidate_arch=dimensions(candidate), source_parameters=parameters(source),
                   candidate_parameters=parameters(candidate), errors=errors,

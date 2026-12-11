@@ -56,6 +56,9 @@ jobs:
           path: resume
           github-token: ${{ github.token }}
           run-id: ${{ inputs.resume_run_id }}
+      - name: Recover interrupted training if needed
+        if: inputs.resume_run_id != ''
+        run: python -m neural_snake.checkpoint resume
       - name: Train
         env:
           STEPS: ${{ inputs.steps }}
@@ -85,6 +88,8 @@ jobs:
             (( ${#ids[@]} <= 8 ))
             for id in "${ids[@]}"; do
               gh run download "$id" --name training --dir "resume/opponents/$id"
+              # Historical opponents must have a final model; do not silently promote partial runs.
+              [[ -f "resume/opponents/$id/model.zip" ]]
               args+=(--opponent "resume/opponents/$id/model.zip")
             done
           fi
