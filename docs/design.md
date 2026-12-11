@@ -7,7 +7,8 @@ Este documento complementa o [README](../README.md), que descreve o fluxo e os a
 - Coordenadas (x, y); ações absolutas na ordem cima, baixo, esquerda, direita. O motor recebe quatro ações mesmo nos duelos, com posições não utilizadas inativas.
 - O movimento, o crescimento e a saúde são calculados antes da resolução simultânea das colisões. Qualquer cabeça em um segmento não-cabeça proposto é eliminada. Cabeças concorrentes com comprimentos empatados no máximo são eliminadas; a regra de cabeça a cabeça não anula outras colisões. A fruta pode ser consumida no turno fatal.
 - Um empate integral exige a sobrevivência de todos os participantes originais e ocupação de todas as células. O limite de 1.000 turnos não conta como empate integral por si só. Para agentes vivos, o encerramento pelo limite técnico é tratado como truncamento e permite bootstrap do Critic; morte e vitória encerram o episódio do agente.
-- Observações e recompensas são compartilhadas pelos diferentes modos de treino. Não se introduzem máscaras de ações, conhecimento estratégico programado ou supervisão por um adversário.
+- A observação e o espaço de ações não dependem do perfil de recompensas. O motor resolve os eventos antes de atribuir ganhos e perdas; as causas são metadados de diagnóstico e não canais da observação. Não se introduzem máscaras de ações, conhecimento estratégico programado ou supervisão por um adversário.
+- O perfil populacional é imutável por sessão e registrado em rewards.json. Na qualificação e no Self-Play, o crescimento recebe os componentes acumulados de ganho e perda do simulador. A magnitude absoluta dos limiares de crescimento não é reescalada quando se editam recompensas. O ajuste fino da poda usa o perfil da sessão; seus testes congelados verificam o empate integral independentemente do saldo.
 
 ## Contratos de aprendizado e transformação
 

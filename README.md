@@ -15,6 +15,7 @@
   <a href="#instalação-e-primeiros-passos">Instalação</a> ·
   <a href="#como-utilizar-a-plataforma">Guia de uso</a> ·
   <a href="#base-teórica-da-implementação">Metodologia</a> ·
+  <a href="#metodologia-de-recompensas">Recompensas</a> ·
   <a href="#referências-científicas">Referências</a>
 </p>
 
@@ -125,7 +126,11 @@ As estratégias são as classificações do catálogo, não um ranking de força
 
 Clique em **Salvar seleção**. As configurações do catálogo são persistidas em ~/.neural-snake/opponents.json; os ZIPs importados são escolhas da sessão da interface. Não repita a mesma identidade de adversário ou payload de política, nem entre treino e validação. Separar os grupos protege a avaliação final contra o uso direto dos mesmos adversários no aprendizado.
 
-### 3. Iniciar e acompanhar
+### 3. Configurar as recompensas
+
+Abra **Recompensas** para editar o ganho por turno sobrevivido, o consumo de frutas, as penalizações por causa de morte e as bonificações de vitória. Use **Restaurar padrão** para a configuração de referência ou **Recompensas originais** para um controle experimental com morte −10, fruta +0,1, vitória +10 e demais eventos com recompensa zero. Clique em **Salvar** antes de iniciar a sessão. Consulte a [metodologia de recompensas](#metodologia-de-recompensas) para compreender as relações entre os valores.
+
+### 4. Iniciar e acompanhar
 
 Clique em **Iniciar treinamento**. A interface gera uma seed, inicia o treinador em outro processo e percorre automaticamente as etapas do fluxo.
 
@@ -133,7 +138,7 @@ A primeira preparação pode exigir download de imagens, bibliotecas e compilado
 
 O painel apresenta a fase atual, porcentagem baseada em objetivos concluídos, tabela de redes, ocupação do tabuleiro, replays de eventos e console de logs. Consulte [métricas e monitoramento](#métricas-e-monitoramento) para interpretar corretamente esses números.
 
-### 4. Parar e salvar
+### 5. Parar e salvar
 
 Clique em **Parar e salvar** e aguarde a conclusão da etapa segura. O aplicativo não precisa atingir a convergência para exportar checkpoints intermediários. Durante a poda, mudanças ainda não aprovadas coletivamente são revertidas quando a interrupção é tratada normalmente.
 
@@ -141,11 +146,12 @@ Quando o treinador terminar, escolha **Exportar modelos** → **Todos os modelos
 
 ## Base teórica da implementação
 
-A implementação integra cinco mecanismos complementares, fundamentados na literatura de aprendizado por reforço e compressão neural.
+A implementação integra seis mecanismos complementares, fundamentados na literatura de aprendizado por reforço e compressão neural.
 
 | Fundamento | Técnica adotada | Benefício pretendido |
 | --- | --- | --- |
-| Aprendizado on-policy [1, 2] | PPO com clipping, GAE e controle de KL | Limitar mudanças excessivas na política |
+| Aprendizado on-policy [1, 2, 10] | PPO com clipping, GAE e controle de KL | Limitar mudanças excessivas na política |
+| Modelagem de recompensas [9, 10] | Ganhos densos e penalizações diferenciadas, calculados após a ação | Tornar o sinal de aprendizado mais informativo e explicitar prioridades comportamentais |
 | Aprendizado multiagente [3] | Self-Play com políticas independentes e coleta em lotes | Adaptar-se a adversários que também evoluem |
 | Transferência funcional [4] | Net2Net e convoluções identidade | Ampliar capacidade sem reiniciar o comportamento aprendido |
 | Importância estrutural e plasticidade [5–7] | Calibração de ativações, diagnóstico de dormência e poda física | Priorizar a remoção de unidades de baixa contribuição |
@@ -159,21 +165,7 @@ Consulte as [referências científicas](#referências-científicas) para a rela�
 
 O simulador é independente do PyTorch e implementa movimentos simultâneos em um tabuleiro de 15 × 15 (225 células). As cobras começam com comprimento 3 e saúde 100. Há até quatro frutas, repostas quando existe espaço disponível. A saúde diminui por turno e volta a 100 ao comer.
 
-| Evento | Recompensa padrão |
-| --- | ---: |
-| Turno concluído vivo | +0,01 |
-| Consumir fruta | +0,10 |
-| Morte por inversão ou parede | −10 |
-| Morte por corpo próprio | −9,5 |
-| Morte por corpo adversário ou fome | −9 |
-| Morte em disputa de cabeças | −8,5 |
-| Vitória passiva | +10 |
-| Vitória direta | +12 (+10 base e +2 adicional) |
-| Empate comum ou integral | 0 de bônus terminal |
-
-A janela **Recompensas** permite editar todos os valores, restaurar os padrões ou selecionar as recompensas originais. As preferências são salvas em `~/.neural-snake/rewards.json` e copiadas para a sessão antes do início do treinamento. O perfil é aplicado à qualificação, Self-Play, ajuste fino da poda e validação. Não pode ser alterado durante uma sessão ativa. Pela CLI populacional, use `--reward-config caminho.json`.
-
-As recompensas são aditivas. Uma fruta consumida no turno fatal ainda vale +0,10; o ganho por sobrevivência não é pago nesse turno. Quando há causas simultâneas de morte, aplica-se a penalização mais negativa. A vitória direta recebe o bônus adicional quando o sobrevivente é responsável por uma colisão com seu corpo ou uma disputa de cabeças perdida por um adversário no turno terminal. Não há bônus por eliminações não terminais. A última sobrevivente vence. Colisões com paredes, corpos, pescoço e falta de saúde são resolvidas pelas regras do jogo. Em disputas cabeça a cabeça, o maior comprimento proposto vence quando é único; empates entre os maiores eliminam os envolvidos. A cauda liberada pode ser ocupada. Os corpos mortos deixam de participar do tabuleiro ativo.
+A última sobrevivente vence. Colisões com paredes, corpos, pescoço e falta de saúde são resolvidas pelas regras do jogo. Em disputas cabeça a cabeça, o maior comprimento proposto vence quando é único; empates entre os maiores eliminam os envolvidos. A cauda liberada pode ser ocupada. Os corpos mortos deixam de participar do tabuleiro ativo. A [metodologia de recompensas](#metodologia-de-recompensas) define o sinal escalar entregue ao agente.
 
 O **empate integral** é um evento terminal distinto: todos os participantes originais continuam vivos e seus corpos ocupam as 225 células. A partida também pode terminar com todas as cobras mortas ou pelo limite técnico de 1.000 turnos. Esses empates comuns não certificam o objetivo coletivo.
 
@@ -190,6 +182,94 @@ Cada agente recebe um tensor float32 de dimensão 13 × 15 × 15. A própria cob
 O último canal representa as frutas. Os canais de participantes ausentes ou mortos são preenchidos com zeros. No duelo, a adversária utiliza os canais 3–5.
 
 O espaço de ações contém quatro direções absolutas: cima, baixo, esquerda e direita. A rede não recebe máscaras de ações, algoritmos de busca de caminhos, estratégias codificadas, exemplos humanos ou rótulos de ações ideais. As recompensas são calculadas apenas após a execução da ação.
+
+## Metodologia de recompensas
+
+Em aprendizado por reforço, os coeficientes de recompensa definem o objetivo que a política procura otimizar. Não são os pesos sinápticos da rede: estes são aprendidos pelo PPO. A modelagem de recompensas (*reward shaping*) introduz sinais mais frequentes e diferencia as consequências das ações, procurando reduzir a dificuldade de atribuir crédito a decisões individuais [9, 10].
+
+O desenho adota uma escala hierárquica: consequências terminais têm magnitude elevada, enquanto sobrevivência e alimentação oferecem ganhos incrementais. A política continua recebendo somente a observação do tabuleiro e o retorno escalar do ambiente após executar uma ação. Não recebe máscaras de ações, rótulos de colisão como entrada, trajetórias ideais ou correções automáticas de movimentos.
+
+### Distribuição e motivação dos coeficientes
+
+| Evento | Parâmetro | Padrão | Incentivo pretendido |
+| --- | --- | ---: | --- |
+| Turno concluído vivo | `survival` | +0,01 | Distinguir sobrevivência prolongada de morte imediata |
+| Fruta consumida | `fruit` | +0,10 | Buscar alimento, recuperar saúde e aumentar comprimento |
+| Inversão fatal | `reverse` | −10 | Aprender a relação entre cabeça e pescoço |
+| Colisão com parede | `wall` | −10 | Reconhecer os limites do mapa |
+| Colisão com corpo próprio | `self_body` | −9,5 | Evitar trajetórias que intersectam o próprio corpo |
+| Colisão com corpo adversário | `other_body` | −9 | Aprender a lidar com obstáculos dinâmicos |
+| Fome | `starvation` | −9 | Manter a alimentação antes de esgotar a saúde |
+| Disputa de cabeças perdida | `head_to_head` | −8,5 | Distinguir confrontos desfavoráveis sem suprimir excessivamente a interação competitiva |
+| Vitória passiva | `win_base` | +10 | Recompensar qualquer vitória válida |
+| Bônus de vitória direta | `win_direct_bonus` | +2 | Incentivar participação direta em uma eliminação terminal |
+| Vitória direta (total terminal) | Derivado | +12 | Recompensa base mais bônus, uma única vez |
+| Empate comum ou integral | Fixo | 0 | Sem bônus terminal; ganhos ocorridos durante o jogo são mantidos |
+
+![Distribuição analítica dos coeficientes de recompensa, com escalas separadas para eventos incrementais e terminais](docs/assets/reward-weights.svg)
+
+Os valores negativos permanecem próximos em magnitude (8,5 a 10): a diferença máxima de 1,5 evita tornar uma forma específica de derrota muito mais atraente do que as demais, mas não elimina esse risco. Uma fruta equivale a dez turnos sobrevividos em recompensa imediata. A bonificação direta é de 20% sobre a vitória base. Essas proporções são escolhas de engenharia, não valores ótimos estabelecidos pela literatura.
+
+### Composição por turno e atribuição de vitória
+
+A recompensa é a soma dos componentes efetivamente ocorridos no turno:
+
+$
+r_t = s I_{\mathrm{vivo}} + f I_{\mathrm{fruta}} + d_t + I_{\mathrm{vitória}}(w + b I_{\mathrm{direta}})
+$
+
+Os indicadores valem 0 ou 1; $s$, $f$, $w$ e $b$ representam sobrevivência, fruta, vitória base e bônus direto. $d_t$ vale zero sem morte ou a menor penalização (mais negativa) entre as causas simultâneas. Uma fruta consumida no turno fatal é contabilizada; o ganho por sobrevivência não é pago nesse turno.
+
+A vitória é direta se a última sobrevivente participa de pelo menos uma eliminação no turno terminal por colisão de uma adversária com seu corpo ou por vitória em disputa de cabeças. Se as adversárias morrem por outros motivos, a vitória é passiva. Não há bônus por eliminação não terminal nem bônus acumulado por múltiplas eliminações no mesmo turno. O critério é uma atribuição pelas regras do simulador, não uma prova de intenção estratégica do agente.
+
+Exemplos determinísticos com o perfil padrão:
+
+| Evento no turno | Recompensa |
+| --- | ---: |
+| Movimento concluído vivo | +0,01 |
+| Fruta e sobrevivência | +0,11 |
+| Fruta e morte por parede | −9,90 |
+| Parede e fome simultâneas | −10,00 |
+| Vitória passiva sem fruta | +10,01 |
+| Vitória direta sem fruta | +12,01 |
+
+### Desconto temporal e equilíbrio dos incentivos
+
+O retorno descontado a partir do instante inicial de uma trajetória é
+
+$
+G_0 = \sum_{t=0}^{T-1} \gamma^t r_t, \qquad \gamma=0{,}995.
+$
+
+O ganho constante de sobrevivência tem limite descontado de $s/(1-\gamma)=2$; no limite técnico de 1.000 turnos, sua soma descontada é aproximadamente 1,987. Isso mantém o ganho isolado de sobrevivência abaixo da vitória base de +10. A condição $s < (1-\gamma)w$ (0,01 < 0,05) faz com que adiar uma vitória garantida de mesma categoria, sem outros ganhos, reduza o retorno descontado. Ela não garante preferência por qualquer vitória tardia em relação a qualquer derrota ou empate.
+
+Para uma morte por parede no turno $T$, sem frutas, o retorno observado da trajetória terminada é
+
+$
+G_0 = 0{,}01\frac{1-\gamma^{T-1}}{1-\gamma} - 10\gamma^{T-1}.
+$
+
+![Retorno descontado teórico de vitórias e mortes por parede em função do turno terminal](docs/assets/reward-discount.svg)
+
+O gráfico utiliza exclusivamente as equações do perfil padrão, sem dados de treinamento. A penalização terminal distante perde influência por desconto; a recompensa incremental oferece feedback durante a trajetória. Para encerramentos técnicos por truncamento, o PPO ainda estima o valor futuro pelo Critic; as curvas não representam esse bootstrap.
+
+Uma morte tardia pode superar, em retorno descontado, uma morte imediata de outra categoria. Uma partida longa com muitas frutas também pode superar uma vitória rápida em saldo não descontado ou até em retorno descontado. Essas possibilidades, assim como a preferência por uma morte menos penalizada, exigem avaliação independente da taxa de vitória e da distribuição das causas de morte.
+
+### Relação com PPO e crescimento adaptativo
+
+O PPO utiliza GAE [10] para estimar a vantagem de cada ação a partir dos retornos e das previsões do Critic. No SB3, as vantagens são normalmente normalizadas por minibatch; logo, multiplicar todos os coeficientes por uma constante não implica multiplicar proporcionalmente a atualização do Actor. A escala também afeta o ajuste do Critic. Por isso, as relações entre eventos são mais informativas do que aumentar indiscriminadamente todos os valores.
+
+O controlador adaptativo recebe os ganhos acumulados e a magnitude real da penalização, separadamente, em vez de inferir uma perda fixa pelo resultado. Os limiares de tendência permanecem absolutos; alterações grandes de escala podem mudar a frequência de expansão. Consulte [crescimento adaptativo](#crescimento-adaptativo).
+
+O *reward shaping* adotado altera deliberadamente o objetivo e não é uma transformação potencial do tipo $\gamma\Phi(s')-\Phi(s)$. Portanto, o teorema de invariância de políticas de Ng, Harada e Russell [9] não garante que a política ótima seja preservada. O objetivo competitivo e a ocupação integral do tabuleiro também podem entrar em conflito.
+
+### Configuração e protocolo experimental
+
+O perfil é definido em [rewards.py](neural_snake/rewards.py). A janela **Recompensas** permite editar os dez coeficientes, restaurar os padrões e selecionar o perfil original para comparação. Os ganhos devem ser não negativos, as penalizações estritamente negativas e a vitória base positiva; todos os valores devem ser finitos e ter magnitude de até 1.000. A interface alerta quando o ganho isolado por turno pode incentivar o adiamento de uma vitória.
+
+As preferências são salvas em `~/.neural-snake/rewards.json`. O treinamento populacional fixa uma cópia imutável no início da sessão, aplicada à qualificação, Self-Play, ajuste fino da poda e validação. O perfil é registrado em `population.json` e exportado com os modelos em `rewards.json`. A avaliação congelada da poda utiliza o resultado de empate integral, não a recompensa acumulada, como critério de aceitação. Pela CLI populacional, use `--reward-config caminho.json`.
+
+Para avaliar a distribuição, compare perfis sob arquitetura inicial, adversários, seeds e orçamento de transições equivalentes; controle o crescimento adaptativo quando o objetivo for isolar o efeito dos coeficientes. Meça taxa de vitória, sobrevivência, frutas por partida, frequência de cada causa de morte, entropia, erro do Critic e custo computacional. Acompanhe esses indicadores em janelas sucessivas e em várias seeds, incluindo adversários reservados para avaliação. Nenhum ganho de desempenho é presumido a partir dos gráficos analíticos.
 
 ## Arquitetura neural e PPO
 
@@ -485,7 +565,7 @@ A interface utiliza um diretório privado temporário da sessão, normalmente ab
 | self_play.csv | Resultados das partidas do Self-Play |
 | validation.json | Resultados agregados da avaliação reservada |
 | A/history.csv etc. | Métricas da qualificação de cada rede |
-| A/matches.csv etc. | Uma linha por partida: adversários, resultado, turnos jogados/sobrevividos, frutas, causas de morte, recompensa, passos e parâmetros |
+| A/matches.csv etc. | Uma linha por partida: adversários, resultado, turnos jogados/sobrevividos, frutas, causas de morte, tipo de vitória, ganhos, perdas, recompensa, passos e parâmetros |
 | self_play_matches.csv | Uma linha por participante em cada partida de Self-Play |
 | A/growth.csv etc. | Histórico de expansões e verificações de equivalência |
 | A/pruning.csv etc. | Tentativas de redução, parâmetros, avaliações e aceitação |
@@ -582,6 +662,8 @@ A plataforma combina resultados da literatura com decisões de engenharia própr
 | [6] Sokar et al., *The Dormant Neuron Phenomenon in Deep Reinforcement Learning* (ICML 2023). [Artigo](https://proceedings.mlr.press/v202/sokar23a.html) | Diagnóstico da atividade dos neurônios |
 | [7] Dohare et al., *Loss of Plasticity in Deep Continual Learning* (Nature 2024). [Artigo](https://doi.org/10.1038/s41586-024-07711-7) | Plasticidade e medidas de contribuição de unidades |
 | [8] Agarwal et al., *Deep Reinforcement Learning at the Edge of the Statistical Precipice* (NeurIPS 2021). [Artigo](https://proceedings.neurips.cc/paper_files/paper/2021/hash/f514cec81cb148559cf475e7426eed5e-Abstract.html) | Necessidade de avaliações com incerteza e múltiplas seeds |
+| [9] Ng, Harada e Russell, *Policy Invariance Under Reward Transformations: Theory and Application to Reward Shaping* (ICML 1999). [Artigo](https://people.eecs.berkeley.edu/~pabbeel/cs287-fa09/readings/NgHaradaRussell-shaping-ICML1999.pdf) | Limites do reward shaping e risco de modificar a política ótima |
+| [10] Schulman et al., *High-Dimensional Continuous Control Using Generalized Advantage Estimation* (ICLR 2016; preprint 2015). [Artigo](https://arxiv.org/abs/1506.02438) | Estimativa de vantagens, desconto e atribuição temporal |
 
 Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readthedocs.io/en/master/modules/ppo.html), [Gymnasium](https://gymnasium.farama.org/) e [PyTorch](https://docs.pytorch.org/). A dependência efetiva do SB3 está fixada no pyproject.toml.
 
@@ -590,6 +672,7 @@ Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readt
 | Módulo | Responsabilidade |
 | --- | --- |
 | [game.py](neural_snake/game.py) / [env.py](neural_snake/env.py) | Simulador, recompensas, Gymnasium e observações |
+| [rewards.py](neural_snake/rewards.py) | Perfis de recompensa, validação e persistência dos coeficientes |
 | [network.py](neural_snake/network.py) | CNN, factory PPO, adversários congelados e métricas do otimizador |
 | [population.py](neural_snake/population.py) | Orquestração do fluxo populacional |
 | [match_train.py](neural_snake/match_train.py) / [train.py](neural_snake/train.py) | Coletores por partidas e passos |
@@ -618,5 +701,3 @@ Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readt
 
 O projeto é um laboratório experimental: testes automatizados verificam contratos e regressões, não substituem experimentos prolongados. A próxima etapa de pesquisa é comparar configurações com várias seeds e intervalos de confiança, incluindo custo computacional e qualidade do desempenho.
 
-
-O motor classifica as causas das mortes: inversão de direção, parede, corpo próprio, corpo adversário, disputa de cabeças e fome. Uma morte pode ter causas simultâneas. Essas classificações são registradas nos logs e CSVs e determinam a penalização configurada após a ação; não são fornecidas como características de entrada, não alteram o tensor de observação e não bloqueiam nenhuma ação.
