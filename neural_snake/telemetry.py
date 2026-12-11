@@ -8,6 +8,7 @@ from time import monotonic
 from stable_baselines3.common.callbacks import BaseCallback
 
 from .network import parameters, ppo_metrics
+from .rewards import DEATH_KEYS
 
 
 class StopAtBoundary(Exception):
@@ -144,12 +145,8 @@ class Telemetry(BaseCallback):
                     mean_turns=sum(x[4] for x in self.recent)/n if n else None,
                     mean_survived_turns=sum(x[5] for x in self.recent)/n if n else None,
                     mean_fruits=sum(x[6] for x in self.recent)/n if n else None,
-                    recent_reverse_deaths=sum("reverse" in x[7] for x in self.recent),
-                    recent_wall_deaths=sum("wall" in x[7] for x in self.recent),
-                    recent_self_body_deaths=sum("self_body" in x[7] for x in self.recent),
-                    recent_other_body_deaths=sum("other_body" in x[7] for x in self.recent),
-                    recent_head_to_head_deaths=sum("head_to_head" in x[7] for x in self.recent),
-                    recent_starvation_deaths=sum("starvation" in x[7] for x in self.recent),
+                    **{f"recent_{cause}_deaths":sum(cause in x[7] for x in self.recent)
+                       for cause in DEATH_KEYS},
                     rollout_target=getattr(self,"last_rollout_target",None),
                     rollout_size=getattr(self,"last_rollout_size",None),
                     minibatch_size=getattr(self,"last_minibatch_size",None),
@@ -166,3 +163,4 @@ class Telemetry(BaseCallback):
             self.last_history = now
         write_json(self.directory / "live.json", {**data, "board": self.board})
         self.last_publish = now
+        return data

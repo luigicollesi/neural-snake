@@ -688,6 +688,8 @@ Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readt
 | [population.py](neural_snake/population.py) | Orquestração do fluxo populacional |
 | [match_train.py](neural_snake/match_train.py) / [train.py](neural_snake/train.py) | Coletores por partidas e passos |
 | [self_play.py](neural_snake/self_play.py) / [tournament.py](neural_snake/tournament.py) | Experiências simultâneas, lotes e combinações |
+| [reward_stats.py](neural_snake/reward_stats.py) | Estatísticas e critérios de melhoria compartilhados |
+| [ppo_batch.py](neural_snake/ppo_batch.py) | Compactação de rollouts e otimização PPO compartilhada |
 | [batch_schedule.py](neural_snake/batch_schedule.py) | Progressão de lotes da qualificação por tendência de recompensa |
 | [adaptive.py](neural_snake/adaptive.py) | Tendência de recompensas e crescimento automático |
 | [resize.py](neural_snake/resize.py) | Transferência de pesos, expansão e remoção física |

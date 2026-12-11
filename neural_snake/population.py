@@ -12,17 +12,17 @@ from stable_baselines3.common.env_util import make_vec_env
 from .checkpoint import atomic_save
 from .env import SnakeEnv
 from .match_train import match_batches, validate
-from .network import create_model, ppo_metrics
+from .network import create_model, ppo_metrics, detach_environment as release_qualification
 from .opponents import load_opponents, opponent_name, parse_external
 from .opponent_manager import OpponentManager, StartupCancelled
 from .rotation import Rotation, MatchGoal, validate_pools, validation_lineups
 from .self_play import play_match, update_round, RoundBatch
-from .telemetry import Telemetry, snapshot, write_json
+from .telemetry import Telemetry, snapshot, write_json, append_rows
 from .tournament import schedule
 from .highlights import Highlights, MatchHighlights
 from .adaptive import RewardTrend, maybe_expand, parameter_count
 from .pruning import prune_population
-from .rewards import DEFAULT_REWARDS, RewardConfig
+from .rewards import DEFAULT_REWARDS, RewardConfig, DEATH_KEYS
 from .batch_schedule import BatchSchedule, SIZES
 
 
@@ -42,19 +42,6 @@ def run(args):
                 state=json.loads(state_path.read_text(encoding="utf-8"))
                 state.update(phase="stopped",reason="manual_stop",active_agent=None)
                 write_json(state_path,state)
-
-
-def release_qualification(model):
-    """Remove a finished member's training-only references before self-play."""
-    env = model.get_env()
-    try:
-        if env is not None:
-            env.close()
-    finally:
-        model.env = None
-        model.rollout_buffer = None
-        model._last_obs = None
-        model._last_episode_starts = None
 
 
 def run_population(args,services,environments):
@@ -465,11 +452,7 @@ class PopulationTelemetry(Telemetry):
             else:
                 event=self.batch_schedule.advance(model.num_timesteps,bool(model._last_episode_starts[0]))
                 if event:
-                    with (self.directory/'batch_schedule.csv').open('a',newline='',encoding='utf-8') as stream:
-                        writer=csv.DictWriter(stream,fieldnames=list(event))
-                        if stream.tell()==0:
-                            writer.writeheader()
-                        writer.writerow(event)
+                    append_rows(self.directory/'batch_schedule.csv',[event])
                     print(f"[Batch] {self.agent['name']}: {event['old']} -> {event['new']} transitions | net {event['net_first']:+.3f} -> {event['net_last']:+.3f}",flush=True)
 
     def _on_step(self):
@@ -499,9 +482,8 @@ class PopulationTelemetry(Telemetry):
         super()._on_rollout_start()
 
     def publish(self,status="training",force=False):
-        previous=self.last_publish
-        super().publish(status,force)
-        if self.last_publish!=previous:
+        data=super().publish(status,force)
+        if data is not None:
             self.agent.update(matches=self.goal.matches,covered=len(self.goal.covered),
                               streak=self.goal.streak,qualifying_wins=self.wins,
                               steps=self.completed_steps,ppo=ppo_metrics(self.model),reward_trend=self.trend.summary(),
@@ -510,10 +492,10 @@ class PopulationTelemetry(Telemetry):
                               last_rollout=getattr(self,"last_rollout_size",0),
                               last_minibatch=getattr(self,"last_minibatch_size",0),
                               batch_diagnostic=self.batch_schedule.diagnostic(self.completed_steps),
-                              qualifying_win_rate=sum(x[0] for x in self.recent)/len(self.recent) if self.recent else None,
-                              mean_survived_turns=sum(x[5] for x in self.recent)/len(self.recent) if self.recent else None,
-                              mean_fruits=sum(x[6] for x in self.recent)/len(self.recent) if self.recent else None,
-                              recent_death_causes={cause:sum(cause in x[7] for x in self.recent) for cause in ("wall","reverse","self_body","other_body","head_to_head","starvation")})
+                              qualifying_win_rate=data["win_rate"],
+                              mean_survived_turns=data["mean_survived_turns"],
+                              mean_fruits=data["mean_fruits"],
+                              recent_death_causes={cause:data[f"recent_{cause}_deaths"] for cause in DEATH_KEYS})
             self.state["arenas"][0]=dict(group=[self.agent["name"]],board=self.board,
                                           occupancy=len({tuple(p) for s in self.board["snakes"] if s["alive"] for p in s["body"]})/self.board["size"]**2)
             self.publish_population()

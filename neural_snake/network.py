@@ -70,3 +70,16 @@ def ppo_metrics(model):
         result[name]=float(value) if value is not None and math.isfinite(float(value)) else None
     result["optimizer_epochs"]=int(getattr(model,"_n_updates",0))
     return result
+
+
+def detach_environment(model):
+    """Release training-only state, even if closing an external game fails."""
+    env = model.get_env()
+    try:
+        if env is not None:
+            env.close()
+    finally:
+        model.env = None
+        model.rollout_buffer = None
+        model._last_obs = None
+        model._last_episode_starts = None

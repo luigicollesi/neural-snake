@@ -14,7 +14,7 @@ from .checkpoint import atomic_save
 from .compare import paired_bound, benchmark
 from .env import SnakeEnv, observe
 from .importance import activation_importance
-from .network import parameters
+from .network import parameters, detach_environment as detach
 from .resize import dimensions, resize
 from .self_play import play_match
 from .tournament import schedule
@@ -70,16 +70,6 @@ def targets(model):
             smaller[i]-=1
             if smaller!=coarse:
                 yield smaller[:-1],smaller[-1]
-
-
-def detach(model):
-    env=model.get_env()
-    if env is not None:
-        env.close()
-    model.env=None
-    model.rollout_buffer=None
-    model._last_obs=None
-    model._last_episode_starts=None
 
 
 class StopCandidate(BaseCallback):

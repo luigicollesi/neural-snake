@@ -11,7 +11,7 @@ from .env import observe
 from .game import Game
 from .rewards import DEFAULT_REWARDS
 
-BUFFER_FIELDS=("observations","actions","rewards","returns","episode_starts","values","log_probs","advantages")
+from .ppo_batch import BUFFER_FIELDS, compact_rollout, optimize_rollout
 
 
 class RoundBatch:
@@ -113,12 +113,7 @@ def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000, rew
                   victory_kind={str(i):game.snakes[seat].victory_kind for seat,i in enumerate(group)},
                   survivors=[i for seat,i in enumerate(group) if game.snakes[seat].alive])
     for i,buffer in buffers.items():
-        used = max_turns if buffer.full else buffer.pos
-        for name in BUFFER_FIELDS:
-            array=getattr(buffer,name)
-            # Do not retain a 1,000-turn allocation for a short trajectory.
-            setattr(buffer,name,array[:used].copy() if used<max_turns else array)
-        buffer.buffer_size, buffer.pos, buffer.full = used, used, True
+        compact_rollout(buffer)
         buffer.compute_returns_and_advantage(last_values=torch.zeros(1,device=models[i].device),
                                               dones=np.array([True]))
     return result, buffers
@@ -134,18 +129,8 @@ def update_round(models, buffers):
         model = models[i]
         model.rollout_buffer = buffer
         model.num_timesteps += buffer.buffer_size
-        model._current_progress_remaining = 1.0
-        epochs,batch_size=model.n_epochs,model.batch_size
         try:
-            model.n_epochs=min(epochs,5)
-            # Avoid a final one-sample minibatch where advantage
-            # normalization is undefined; SB3 handles a one-step batch.
-            if buffer.buffer_size>1:
-                model.batch_size=min(batch_size,buffer.buffer_size)
-                while model.batch_size>2 and buffer.buffer_size%model.batch_size==1:
-                    model.batch_size-=1
-            model.train()
+            optimize_rollout(model,max_epochs=5)
         finally:
-            model.n_epochs,model.batch_size=epochs,batch_size
             # PPO is on-policy: this batch will never be used again.
             model.rollout_buffer = None

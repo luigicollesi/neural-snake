@@ -12,6 +12,7 @@ Este documento complementa o [README](../README.md), que descreve o fluxo e os a
 
 ## Contratos de aprendizado e transformação
 
+- Os controladores de lote e crescimento compartilham os critérios de melhoria de recompensa em reward_stats.py. A coleta de qualificação e Self-Play compartilha as rotinas de compactação e otimização de lotes em ppo_batch.py, preservando os limites de épocas de cada fase.
 - O PPO é on-policy: os pesos ficam fixos durante a coleta de um lote e suas trajetórias são usadas em uma única rodada de otimização. A coleta de qualificação pode cruzar episódios; o Self-Play acumula trajetórias completas com GAE independente por episódio.
 - O crescimento ocorre após uma atualização completa. A função inicial é verificada por logits e valores, incluindo estados reais amostrados, e o ambiente e o contador de passos não são reiniciados. O otimizador é reconstruído em função das dimensões.
 - A poda populacional emprega ranking de contribuição funcional; a poda manual mantém ranking por norma L2 de entrada. A redução física preserva profundidade, ajusta os tensores dependentes e reinicializa o otimizador. Os modelos congelados permanecem inalterados durante o ajuste fino.

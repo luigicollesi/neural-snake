@@ -1,4 +1,4 @@
-"""Individual growth from unmodified per-match rewards, at PPO update boundaries."""
+"""Individual growth from actual reward components, at PPO update boundaries."""
 from collections import deque
 import csv
 import math
@@ -11,13 +11,11 @@ from .checkpoint import atomic_save
 from .game import DEATH
 from .importance import activation_importance, sample_observations
 from .resize import dimensions, output_errors, resize, parameters
+from .reward_stats import (WINDOW, MIN_NET_GAIN, MIN_BONUS_GAIN, MIN_LOSS_REDUCTION,
+                           aligned_window, reward_sample, mean_rewards, window_means, improving)
 
-WINDOW = 100
 MIN_STEPS = 4096
 MAX_PARAMETERS = 4_000_000
-MIN_NET_GAIN = .25
-MIN_BONUS_GAIN = .10
-MIN_LOSS_REDUCTION = .25
 
 
 def parameter_count(channels, features):
@@ -31,7 +29,9 @@ def parameter_count(channels, features):
 class RewardTrend:
     """Three non-overlapping windows, aligned to complete opponent rotations."""
     def __init__(self, period=1, window=WINDOW, min_steps=MIN_STEPS):
-        self.window = math.ceil(window/period)*period
+        self.window = aligned_window(window,period)
+        if min_steps < 1:
+            raise ValueError('Minimum trained steps must be positive')
         self.min_steps = min_steps
         self.samples = deque(maxlen=3*self.window)
         self.matches = 0
@@ -46,28 +46,21 @@ class RewardTrend:
         self.calibration=sample_observations(observations)
 
     def record(self, reward, died, *, bonus=None, loss=None):
-        # The only negative component is the original death penalty. A fatal
+        # The death component is the actual configured penalty. A fatal
         # fruit pickup contributes to BOTH components, not just the net sign.
         # Legacy callers can still supply fixed-reward outcomes; production
         # passes the exact accumulated components from the simulator.
         if bonus is None and loss is None:
             loss = -DEATH if died else 0.0
             bonus = max(0.0, float(reward)+loss)
-        if bonus is None or loss is None or not all(math.isfinite(x) and x>=0 for x in (bonus,loss)):
-            raise ValueError('Invalid reward components')
+        if bonus is None or loss is None:
+            raise ValueError('Both reward components are required')
         if not math.isfinite(float(reward)):
             raise ValueError("Non-finite match reward")
-        self.samples.append((bonus,loss))
+        self.samples.append(reward_sample(bonus,loss))
         self.matches += 1
 
-    @staticmethod
-    def mean(rows):
-        n=len(rows)
-        if not n:
-            return dict(bonus=0.0,loss=0.0,net=0.0)
-        bonus=sum(x[0] for x in rows)/n
-        loss=sum(x[1] for x in rows)/n
-        return dict(bonus=bonus,loss=loss,net=bonus-loss)
+    mean = staticmethod(mean_rewards)
 
     def summary(self):
         return self.mean(list(self.samples)[-self.window:])
@@ -84,19 +77,8 @@ class RewardTrend:
         if self.matches-self.checked<self.window:
             return False
         self.checked=self.matches
-        rows=list(self.samples)
-        a,b,c=(self.mean(rows[i:i+self.window]) for i in range(0,len(rows),self.window))
-        def slow(old,new):
-            net=new["net"]-old["net"]
-            bonus=new["bonus"]-old["bonus"]
-            loss=old["loss"]-new["loss"]
-            # Component improvements only count if the other component does
-            # not deteriorate enough to offset them.
-            improving=(net>=MIN_NET_GAIN or
-                       (bonus>=MIN_BONUS_GAIN and loss>-MIN_LOSS_REDUCTION and net>=0) or
-                       (loss>=MIN_LOSS_REDUCTION and bonus>-MIN_BONUS_GAIN and net>=0))
-            return not improving
-        stalled=slow(a,b) and slow(b,c)
+        a,b,c=window_means(self.samples,self.window)
+        stalled=not improving(a,b) and not improving(b,c)
         self.decision="stalled" if stalled else "improving"
         return stalled
 

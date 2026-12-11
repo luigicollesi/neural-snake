@@ -2,12 +2,13 @@
 from dataclasses import dataclass
 import random
 
-from .rewards import DEFAULT_REWARDS
+from .rewards import DEFAULT_REWARDS, LEGACY_REWARDS
 
 DIRECTIONS = ((0, -1), (0, 1), (-1, 0), (1, 0))
-DEATH = -10.0
-FRUIT = 0.1
-WIN = 10.0
+# Compatibility aliases for legacy callers; the engine uses RewardConfig.
+DEATH = LEGACY_REWARDS.wall
+FRUIT = LEGACY_REWARDS.fruit
+WIN = LEGACY_REWARDS.win_base
 
 
 @dataclass

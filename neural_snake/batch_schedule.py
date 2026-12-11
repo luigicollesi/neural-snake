@@ -1,21 +1,10 @@
 """Reward-driven qualification rollout sizing; independent of policy architecture."""
 from collections import deque
-import math
 
-from .adaptive import RewardTrend, MIN_NET_GAIN, MIN_BONUS_GAIN, MIN_LOSS_REDUCTION
+from .reward_stats import WINDOW, aligned_window, reward_sample, window_means, improving
 
 SIZES = (32, 64, 128, 256)
 MIN_STEPS = 512
-WINDOW = 100
-
-
-def improving(old, new):
-    net = new["net"] - old["net"]
-    bonus = new["bonus"] - old["bonus"]
-    reduction = old["loss"] - new["loss"]
-    return (net >= MIN_NET_GAIN or
-            (bonus >= MIN_BONUS_GAIN and reduction > -MIN_LOSS_REDUCTION and net >= 0) or
-            (reduction >= MIN_LOSS_REDUCTION and bonus > -MIN_BONUS_GAIN and net >= 0))
 
 
 class BatchSchedule:
@@ -27,7 +16,7 @@ class BatchSchedule:
     def __init__(self, period=1, window=WINDOW, min_steps=MIN_STEPS, fixed=None):
         if period < 1 or window < 1 or min_steps < 1 or (fixed is not None and fixed not in SIZES):
             raise ValueError("Invalid qualification batch schedule")
-        self.window = math.ceil(window / period) * period
+        self.window = aligned_window(window,period)
         self.min_steps = min_steps
         self.fixed = fixed
         self.target = fixed if fixed is not None else SIZES[0]
@@ -42,10 +31,9 @@ class BatchSchedule:
         self.comparisons = []
 
     def record(self, bonus, loss):
-        if not all(math.isfinite(v) and v >= 0 for v in (bonus, loss)):
-            raise ValueError("Invalid batch reward components")
+        sample = reward_sample(bonus,loss)
         if self.fixed is None and self.target < SIZES[-1]:
-            self.samples.append((bonus, loss))
+            self.samples.append(sample)
             self.matches += 1
 
     def advance(self, steps, episode_boundary):
@@ -63,8 +51,7 @@ class BatchSchedule:
         if self.matches-self.checked < self.window:
             return None
         self.checked = self.matches
-        rows = list(self.samples)
-        means = [RewardTrend.mean(rows[i:i+self.window]) for i in range(0,len(rows),self.window)]
+        means = window_means(self.samples,self.window)
         self.comparisons = [improving(a,b) for a,b in zip(means,means[1:])]
         if not all(self.comparisons):
             self.status = "no_consistent_gain"
