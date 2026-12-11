@@ -102,7 +102,7 @@ def validation_report(results, total, paths):
                 by_opponent=by_opponent, matches=results)
 
 
-def validate(model, pool, paths, players, rounds, seed, output, stop_path=None, observer_factory=None):
+def validate(model, pool, paths, players, rounds, seed, output, stop_path=None, observer_factory=None, on_progress=None):
     """Frozen policy, separate opponents and seeds; no optimizer updates."""
     stop_path = stop_path or output/"stop.request"
     lineups = list(validation_lineups(len(pool), players-1, rounds))
@@ -121,6 +121,8 @@ def validate(model, pool, paths, players, rounds, seed, output, stop_path=None, 
             env.close()
         results.append(dict(opponents=[str(paths[j]) for j in lineup], **result))
         write_json(output/"validation.json", validation_report(results, len(lineups), paths))
+        if on_progress is not None:
+            on_progress(len(results),len(lineups))
     report = validation_report(results, len(lineups), paths)
     write_json(output/"validation.json", report)
     return report

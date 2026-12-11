@@ -12,9 +12,9 @@ from .checkpoint import atomic_save
 from .env import SnakeEnv
 from .match_train import train_matches, validate
 from .network import create_model
-from .opponents import load_opponents, opponent_name
+from .opponents import load_opponents, opponent_name, parse_external
 from .opponent_manager import OpponentManager, StartupCancelled
-from .rotation import Rotation, MatchGoal, validate_pools
+from .rotation import Rotation, MatchGoal, validate_pools, validation_lineups
 from .self_play import play_match, update_round
 from .telemetry import Telemetry, snapshot, write_json
 from .tournament import schedule
@@ -60,16 +60,16 @@ def run_population(args,services,environments):
     count = args.players*2
     validate_pools(args.opponent,args.validation,args.players-1)
     torch.set_num_threads(2)
-    training = load_opponents(services.resolve(args.opponent))
     stop = output/"stop.request"
     started = monotonic()
     models = []
     highlights = Highlights(output,[agent_name(i) for i in range(count)])
-    state = dict(phase="qualification", players=args.players, seed=args.seed,
+    state = dict(phase="preparation", players=args.players, seed=args.seed,
                  agents=[dict(name=agent_name(i),status="pending",matches=0,covered=0,
                               wins=0,draws=0,deaths=0,full_draws=0,self_matches=0,reward=0.0,steps=0,saved_steps=0)
-                         for i in range(count)], opponent_count=len(training),
-                 cycle=0,round=0,rounds=len(schedule(args.players)), arenas=[None,None],
+                         for i in range(count)], opponent_count=len(args.opponent),
+                 cycle=0,round=0,completed_rounds=0,cycle_integrals=0,rounds=len(schedule(args.players)), arenas=[None,None],
+                 setup=None,initialized=0,validation_progress={},
                  active_agent=None, verification=None, reason=None, training=list(args.opponent),
                  validation=list(args.validation))
     def publish():
@@ -85,6 +85,45 @@ def run_population(args,services,environments):
         state["reason"] = reason
         state["phase"] = "completed" if reason=="full_board_verified" else "stopped"
         publish()
+    def prepare(refs,phase):
+        # Count completed milestones, not estimated build time.
+        def stages(ref):
+            external=parse_external(ref)
+            if external and external[1]=="auto":
+                return ("source","build","launch","api","preflight")
+            return ("preflight",) if external else ("load",)
+        plans=[stages(ref) for ref in refs]
+        state["phase"]=phase
+        setup=dict(done=0,total=sum(map(len,plans)),ready=0,count=len(refs),current=None,stage=None)
+        state["setup"]=setup
+        publish()
+        pool=[]
+        base=0
+        try:
+            for ref,plan in zip(refs,plans):
+                services.check_stop()
+                name=opponent_name(ref)
+                def stage(step):
+                    setup.update(current=name,stage=step,done=base+plan.index(step))
+                    publish()
+                    print(f"[Setup] {name}: {step} ({setup['done']}/{setup['total']} milestones)",flush=True)
+                services.on_stage=stage
+                if plan[0]!="source":
+                    stage(plan[0])
+                resolved=services.resolve([ref])
+                pool.extend(load_opponents(resolved))
+                base+=len(plan)
+                setup.update(done=base,ready=setup["ready"]+1,stage="ready",current=name)
+                publish()
+                print(f"[Setup] {name} ready ({setup['ready']}/{setup['count']})",flush=True)
+        finally:
+            services.on_stage=None
+        return pool
+
+    training=prepare(args.opponent,"preparation")
+    state["phase"]="initialization"
+    publish()
+    print(f"[Population] Initializing {count} independent models",flush=True)
     # Independent initialization, qualification sequentially to limit memory/CPU.
     for i in range(count):
         env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=training,
@@ -98,10 +137,15 @@ def run_population(args,services,environments):
             raise
         models.append(model)
         environments.callback(release_qualification,model)
+        # Only count a model after its initial checkpoint is saved.
+        atomic_save(model,output/f"model_{agent_name(i)}.zip")
+        state["agents"][i]["saved_steps"]=model.num_timesteps
+        state["initialized"]=i+1
+        publish()
+        print(f"[Population] Model {agent_name(i)} initialized and saved ({i+1}/{count})",flush=True)
     del env
+    state["phase"]="qualification"
     publish()
-    # Save initial population so a safe early stop still exports every member.
-    save_models()
     for i,model in enumerate(models):
         if stop.exists():
             finish("manual_stop")
@@ -113,6 +157,7 @@ def run_population(args,services,environments):
         state["active_agent"] = agent_name(i)
         agent["status"] = "training"
         publish()
+        print(f"[Qualification] Training model {agent_name(i)}",flush=True)
         monitor = PopulationTelemetry(directory,goal,state,agent,publish,stop,
                                       [opponent_name(p) for p in args.opponent],highlights)
         # Never save an unfinished rollout on failure. Existing periodic checkpoints remain recoverable.
@@ -126,6 +171,7 @@ def run_population(args,services,environments):
         agent["saved_steps"]=model.num_timesteps
         agent["status"] = "qualified" if reason=="all_opponents_beaten" else reason
         publish()
+        print(f"[Qualification] {agent_name(i)}: {agent['status']} after {agent['matches']} matches",flush=True)
         if reason=="manual_stop" or stop.exists():
             finish("manual_stop")
             return
@@ -137,6 +183,7 @@ def run_population(args,services,environments):
     services.close()
     state["active_agent"] = None
     state["phase"] = "self_play"
+    print("[Self-Play] All models qualified; starting population learning",flush=True)
     state["arenas"] = [None,None]
     publish()
     history = output/"self_play.csv"
@@ -165,10 +212,15 @@ def run_population(args,services,environments):
                                  r["turns"],r["occupancy"],r["full_board_draw"]])
     # Seeds are independent from the qualification and held-out validation ranges.
     seed = args.seed+2**32
+    last_round_log=float("-inf")
     while not stop.exists():
         state["cycle"] += 1
         state["phase"] = "self_play"
         state["verification"] = None
+        state["completed_rounds"]=0
+        state["cycle_integrals"]=0
+        for agent in state["agents"]:
+            agent["cycle_integrals"]=0
         cycle_full = True
         for r,pair in enumerate(schedule(args.players, None if args.players==2 else seed),1):
             if stop.exists():
@@ -189,6 +241,7 @@ def run_population(args,services,environments):
                 trajectories.clear()
             for result in results:
                 cycle_full &= result["full_board_draw"]
+                state["cycle_integrals"]+=int(result["full_board_draw"])
                 for i in result["group"]:
                     a=state["agents"][i]
                     a["self_matches"]+=1
@@ -197,9 +250,15 @@ def run_population(args,services,environments):
                     a["draws"]+=int(result["winner"] is None and i in result["survivors"])
                     a["steps"]=models[i].num_timesteps
                     a["full_draws"]+=int(result["full_board_draw"])
+                    a["cycle_integrals"]+=int(result["full_board_draw"])
                     a["reward"]+=result["rewards"][str(i)]
             log_round(results)
+            state["completed_rounds"]=r
             publish()
+            now=monotonic()
+            if now-last_round_log>=2:
+                print(f"[Self-Play] Cycle {state['cycle']} | round {r}/{state['rounds']} | integral draws {state['cycle_integrals']}/{2*state['rounds']}",flush=True)
+                last_round_log=now
         save_models()
         highlights.publish(force=True)
         publish()
@@ -209,6 +268,7 @@ def run_population(args,services,environments):
             continue
         # Only a fresh, fully frozen cycle can certify the stop condition.
         state["phase"]="verification"
+        print("[Verification] Starting fresh frozen cycle",flush=True)
         state["verification"]=dict(passed=0,total=2*state["rounds"],complete=False)
         verified=True
         for r,pair in enumerate(schedule(args.players,seed),1):
@@ -232,11 +292,14 @@ def run_population(args,services,environments):
         highlights.publish(force=True)
         publish()
         if not verified:
+            print("[Verification] Failed; resuming learning",flush=True)
             continue
-        state["phase"]="validation"
         state["arenas"]=[None,None]
+        heldout=prepare(args.validation,"validation_setup")
+        state["phase"]="validation"
+        total_matches=sum(1 for _ in validation_lineups(len(heldout),args.players-1,args.validation_rounds))
+        state["validation_progress"]={agent_name(i):dict(done=0,total=total_matches) for i in range(count)}
         publish()
-        heldout=load_opponents(services.resolve(args.validation))
         reports={}
         for i,model in enumerate(models):
             if stop.exists():
@@ -250,8 +313,13 @@ def run_population(args,services,environments):
                 group=[name,*[opponent_name(args.validation[j]) for j in lineup]]
                 recorder=MatchHighlights(highlights,"validation",group,[(0,name)])
                 return lambda game:recorder.feed(snapshot(game))
+            def validation_progress(done,total):
+                state["validation_progress"][name]=dict(done=done,total=total)
+                publish()
+                print(f"[Validation] Model {name}: {done}/{total} matches",flush=True)
             report=validate(model,heldout,args.validation,args.players,args.validation_rounds,
-                            args.seed+2**31,directory,stop_path=stop,observer_factory=validation_observer)
+                            args.seed+2**31,directory,stop_path=stop,observer_factory=validation_observer,
+                            on_progress=validation_progress)
             highlights.publish(force=True)
             reports[agent_name(i)]=report
             write_json(output/"validation.json",reports)
@@ -272,6 +340,7 @@ class PopulationTelemetry(Telemetry):
         self.state,self.agent,self.publish_population,self.stop=state,agent,publish,stop
         self.highlights=highlights
         self.recorder=None
+        self.last_log=float("-inf")
 
     def _on_step(self):
         info=self.locals["infos"][0]
@@ -303,6 +372,10 @@ class PopulationTelemetry(Telemetry):
             self.state["arenas"][0]=dict(group=[self.agent["name"]],board=self.board,
                                           occupancy=len({tuple(p) for s in self.board["snakes"] if s["alive"] for p in s["body"]})/self.board["size"]**2)
             self.publish_population()
+            now=monotonic()
+            if force or now-self.last_log>=2:
+                print(f"[Qualification] {self.agent['name']} | matches {self.goal.matches} | coverage {len(self.goal.covered)}/{self.goal.count} | streak {self.goal.streak}",flush=True)
+                self.last_log=now
 
 
 def main():

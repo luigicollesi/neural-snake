@@ -106,6 +106,11 @@ class OpponentManager:
         self.players = players
         self.root = (Path(root) if root else cache_root()).expanduser().resolve()
         self.stack = ExitStack()
+        self.on_stage = None
+
+    def stage(self, name):
+        if self.on_stage is not None:
+            self.on_stage(name)
 
     def __enter__(self):
         return self
@@ -200,13 +205,16 @@ class OpponentManager:
 
     def start(self, slug):
         repository, internal, suffix, recipe=RECIPES[slug]
+        self.stage("source")
         path,revision=self.source(repository)
+        self.stage("build")
         port=free_port()
         proc=None
         if slug=="snork":
             binary=path/"target"/"release"/("server.exe" if sys.platform=="win32" else "server")
             if not binary.is_file():
                 self.command(["cargo","build","--release","--bin","server"],cwd=path)
+            self.stage("launch")
             with (self.output/f"{slug}.log").open("w",encoding="utf-8") as log:
                 proc=subprocess.Popen([str(binary),"--host",f"127.0.0.1:{port}"],cwd=path,
                                       stdout=log,stderr=subprocess.STDOUT,
@@ -230,6 +238,7 @@ class OpponentManager:
                     generated=self.output/f"{slug}.Dockerfile"
                     generated.write_bytes(content)
                     self.command([*build,"-f",str(generated),str(path)])
+            self.stage("launch")
             name=f"neural-snake-{slug}-{uuid4().hex[:12]}"
             self.stack.callback(self.remove_container,name)
             self.command(["docker","run","--detach","--rm","--name",name,
@@ -237,6 +246,7 @@ class OpponentManager:
                           "--log-opt","max-size=10m","--log-opt","max-file=2",
                           "--env",f"PORT={internal}",image],timeout=90)
         ref=f"battlesnake:{slug}@http://127.0.0.1:{port}{suffix}"
+        self.stage("api")
         bot=BattlesnakeOpponent(ref)
         deadline=monotonic()+90
         while True:
@@ -261,6 +271,7 @@ class OpponentManager:
             if external and external[1]=="auto":
                 ref=self.start(external[0])
             if parse_external(ref):
+                self.stage("preflight")
                 self.preflight(BattlesnakeOpponent(ref))
             resolved.append(ref)
         return resolved
