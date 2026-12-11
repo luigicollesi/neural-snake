@@ -12,6 +12,7 @@ from stable_baselines3.common.env_util import make_vec_env
 
 from .checkpoint import UpdatedCheckpoint, atomic_save, prepare_output
 from .env import SnakeEnv
+from .rewards import DEFAULT_REWARDS
 from .network import create_model
 from .opponents import load_opponents, opponent_name
 from .opponent_manager import OpponentManager, StartupCancelled
@@ -131,7 +132,7 @@ def validation_report(results, total, paths):
                 by_opponent=by_opponent, matches=results)
 
 
-def validate(model, pool, paths, players, rounds, seed, output, stop_path=None, observer_factory=None, on_progress=None):
+def validate(model, pool, paths, players, rounds, seed, output, stop_path=None, observer_factory=None, on_progress=None, reward_config=DEFAULT_REWARDS):
     """Frozen policy, separate opponents and seeds; no optimizer updates."""
     stop_path = stop_path or output/"stop.request"
     lineups = list(validation_lineups(len(pool), players-1, rounds))
@@ -140,7 +141,7 @@ def validate(model, pool, paths, players, rounds, seed, output, stop_path=None, 
         if stop_path.exists():
             break
         torch.manual_seed(seed+i)
-        env = SnakeEnv(players=players, opponent_pool=pool, fixed_lineup=lineup)
+        env = SnakeEnv(players=players, opponent_pool=pool, fixed_lineup=lineup,reward_config=reward_config)
         try:
             if observer_factory is None:
                 result = play_episode(model, env, seed+i)

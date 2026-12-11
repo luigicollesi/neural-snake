@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 import random
 
+from .rewards import DEFAULT_REWARDS
+
 DIRECTIONS = ((0, -1), (0, 1), (-1, 0), (1, 0))
 DEATH = -10.0
 FRUIT = 0.1
@@ -16,6 +18,9 @@ class Snake:
     turns_played: int = 0
     fruits_eaten: int = 0
     death_causes: tuple[str, ...] = ()
+    reward_bonus: float = 0.
+    reward_loss: float = 0.
+    victory_kind: str = ""
 
     @property
     def survived_turns(self):
@@ -23,9 +28,11 @@ class Snake:
 
 
 class Game:
-    def __init__(self, size=15, fruit_count=4, max_turns=1000, seed=None, players=4):
+    def __init__(self, size=15, fruit_count=4, max_turns=1000, seed=None, players=4, reward_config=DEFAULT_REWARDS):
         if players not in (2, 4) or size < 7 or fruit_count < 0 or max_turns < 1:
             raise ValueError("Invalid game configuration")
+        self.reward_config = reward_config
+        self.last_components = [dict(fruit=0.,survival=0.,death=0.,win=0.) for _ in range(4)]
         self.size = size
         self.players = players
         self.full_board_draw = False
@@ -68,7 +75,8 @@ class Game:
         if len(actions) != 4 or any(a not in range(4) for a in actions):
             raise ValueError("Expected four actions in range(4)")
         self.turn += 1
-        rewards = [0.0] * 4
+        config = self.reward_config
+        components = [dict(fruit=0.,survival=0.,death=0.,win=0.) for _ in range(4)]
         active = [i for i, s in enumerate(self.snakes) if s.alive]
         proposed = {}
         eaten = set()
@@ -84,13 +92,15 @@ class Game:
             if grows:
                 s.fruits_eaten += 1
                 eaten.add(head)
-                rewards[i] += FRUIT
+                components[i]['fruit'] = config.fruit
         bodies = {p for body in proposed.values() for p in body[1:]}
         heads = {}
         for i, body in proposed.items():
             heads.setdefault(body[0], []).append(i)
         dead = set()
         causes = {i: [] for i in active}
+        body_owners = {i: set() for i in active}
+        head_winners = {i: set() for i in active}
         for i, body in proposed.items():
             x, y = body[0]
             if not (0 <= x < self.size and 0 <= y < self.size):
@@ -101,7 +111,8 @@ class Game:
                 if body[0] in body[1:]:
                     previous = self.snakes[i].body
                     causes[i].append("reverse" if len(previous)>1 and body[0]==previous[1] else "self_body")
-                if any(body[0] in other[1:] for j,other in proposed.items() if j!=i):
+                body_owners[i] = {j for j,other in proposed.items() if j!=i and body[0] in other[1:]}
+                if body_owners[i]:
                     causes[i].append("other_body")
             if self.snakes[i].health <= 0:
                 dead.add(i)
@@ -114,19 +125,32 @@ class Game:
                     if len(leaders) != 1 or i != leaders[0]:
                         dead.add(i)
                         causes[i].append("head_to_head")
+                        if len(leaders)==1:
+                            head_winners[i].add(leaders[0])
         for i in active:
             self.snakes[i].body = proposed[i]
             if i in dead:
                 self.snakes[i].alive = False
                 self.snakes[i].death_causes = tuple(causes[i])
-                rewards[i] += DEATH
+                components[i]['death'] = config.death(causes[i])
+            else:
+                components[i]['survival'] = config.survival
         self.food.difference_update(eaten)
         survivors = [i for i in active if i not in dead]
         if len(survivors) == 1:
             self.winner = survivors[0]
-            rewards[self.winner] += WIN
+            # Credit only a surviving winner that directly caused at least
+            # one terminal-turn elimination. No nonterminal elimination bonus.
+            w=self.winner
+            direct=any(w in body_owners[i] or w in head_winners[i] for i in dead)
+            self.snakes[w].victory_kind="direct" if direct else "passive"
+            components[w]['win']=config.win_base+(config.win_direct_bonus if direct else 0.)
         self.full_board_draw = len(survivors) == self.players and self.occupancy == 1.0
         self.finished = self.full_board_draw or len(survivors) <= 1 or self.turn >= self.max_turns
         if not self.finished:
             self._refill_food()
-        return rewards
+        self.last_components=components
+        for i in active:
+            self.snakes[i].reward_bonus+=sum(components[i][k] for k in ('fruit','survival','win'))
+            self.snakes[i].reward_loss-=components[i]['death']
+        return [sum(c.values()) for c in components]

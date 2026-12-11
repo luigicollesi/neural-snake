@@ -32,7 +32,8 @@ def test_schedule_complete_and_disjoint():
 
 
 def test_full_board_terminal_preserves_rewards():
-    game=Game(size=7,players=2)
+    from neural_snake.rewards import LEGACY_REWARDS
+    game=Game(size=7,players=2,reward_config=LEGACY_REWARDS)
     body_b=[(0,0),(1,0),(1,1),(0,1)]
     free=(6,6)
     head=(5,6)

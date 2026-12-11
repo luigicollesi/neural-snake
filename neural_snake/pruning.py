@@ -18,6 +18,7 @@ from .network import parameters
 from .resize import dimensions, resize
 from .self_play import play_match
 from .tournament import schedule
+from .rewards import DEFAULT_REWARDS, RewardConfig
 
 AUDIT_GAMES=800
 MARGIN=.005
@@ -107,11 +108,11 @@ class PeerRotation:
         return tuple(self.rng.sample(group,len(group)))
 
 
-def fine_tune(candidate, peers, index, players, seed, stop):
+def fine_tune(candidate, peers, index, players, seed, stop, reward_config=DEFAULT_REWARDS):
     # Only the candidate learns; already-pruned peers automatically participate.
     pool=[lambda obs,m=m: m.predict(obs,deterministic=True)[0]
           for j,m in enumerate(peers) if j!=index]
-    env=SnakeEnv(players=players,opponent_pool=pool,rotation=PeerRotation(len(pool),players-1,seed))
+    env=SnakeEnv(players=players,opponent_pool=pool,rotation=PeerRotation(len(pool),players-1,seed),reward_config=reward_config)
     previous=candidate.get_env()
     if previous is not None:
         previous.close()
@@ -130,8 +131,8 @@ def groups_for(count,index,players):
 
 
 @torch.inference_mode()
-def integral(models,group,seed,observer=None):
-    result,_=play_match(models,group,seed,learn=False,on_frame=observer)
+def integral(models,group,seed,observer=None,reward_config=DEFAULT_REWARDS):
+    result,_=play_match(models,group,seed,learn=False,on_frame=observer,reward_config=reward_config)
     return int(result["full_board_draw"])
 
 
@@ -239,6 +240,7 @@ def _prune_population(models,state,output,publish,stop,seed,observer_factory=Non
     rng=random.Random(seed)
     count=len(models)
     players=state["players"]
+    rewards=RewardConfig.from_dict(state['reward_config']) if 'reward_config' in state else DEFAULT_REWARDS
     state["phase"]="pruning"
     state["pruning"]=dict(done=0,total=count,stage="search",tested=0,games=0,attempt=0)
     progress=state["pruning"]
@@ -284,7 +286,7 @@ def _prune_population(models,state,output,publish,stop,seed,observer_factory=Non
                     if not passed and not stop.exists():
                         progress["stage"]="fine_tune"
                         publish()
-                        fine_tune(candidate,models,i,players,rng.randrange(2**31),stop)
+                        fine_tune(candidate,models,i,players,rng.randrange(2**31),stop,rewards)
                         passed=screen(models,candidate,i,groups,rng,stop)
                     if stop.exists():
                         return False
@@ -344,7 +346,7 @@ def _prune_population(models,state,output,publish,stop,seed,observer_factory=Non
             if stop.exists():
                 return False
             observer=observer_factory(arena,group) if observer_factory else None
-            if not integral(models,group,game_seed,observer):
+            if not integral(models,group,game_seed,observer,rewards):
                 return False
             progress["tested"]+=1
             publish()

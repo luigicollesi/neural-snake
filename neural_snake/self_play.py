@@ -9,6 +9,7 @@ from stable_baselines3.common.buffers import RolloutBuffer
 
 from .env import observe
 from .game import Game
+from .rewards import DEFAULT_REWARDS
 
 BUFFER_FIELDS=("observations","actions","rewards","returns","episode_starts","values","log_probs","advantages")
 
@@ -54,10 +55,10 @@ class RoundBatch:
         return merged
 
 
-def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
+def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000, reward_config=DEFAULT_REWARDS):
     if len(set(group)) != len(group) or any(i not in range(len(models)) for i in group):
         raise ValueError("Invalid self-play group")
-    game = Game(players=len(group), seed=seed, max_turns=max_turns)
+    game = Game(players=len(group), seed=seed, max_turns=max_turns, reward_config=reward_config)
     buffers = {}
     rewards_total = {i: 0.0 for i in group}
     if learn:
@@ -107,6 +108,9 @@ def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
                   survived_turns={str(i):game.snakes[seat].survived_turns for seat,i in enumerate(group)},
                   fruits_eaten={str(i):game.snakes[seat].fruits_eaten for seat,i in enumerate(group)},
                   death_causes={str(i):game.snakes[seat].death_causes for seat,i in enumerate(group)},
+                  reward_bonus={str(i):game.snakes[seat].reward_bonus for seat,i in enumerate(group)},
+                  reward_loss={str(i):game.snakes[seat].reward_loss for seat,i in enumerate(group)},
+                  victory_kind={str(i):game.snakes[seat].victory_kind for seat,i in enumerate(group)},
                   survivors=[i for seat,i in enumerate(group) if game.snakes[seat].alive])
     for i,buffer in buffers.items():
         used = max_turns if buffer.full else buffer.pos

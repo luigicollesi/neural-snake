@@ -17,6 +17,7 @@ class StopAtBoundary(Exception):
 def snapshot(game):
     return {"size": game.size, "turn": game.turn, "winner": game.winner,
             "finished": game.finished, "full_board_draw": game.full_board_draw, "food": sorted(game.food),
+            "reward_components": [dict(c) for c in game.last_components],
             "snakes": [{"body": s.body[:], "alive": s.alive, "health": s.health}
                        for s in game.snakes]}
 
@@ -81,7 +82,8 @@ class Telemetry(BaseCallback):
                 outcome = "WIN" if won else "DEATH" if died else "DRAW"
                 row = dict(match=self.episodes,model=self.match_log_model,opponents=lineup,
                            outcome=outcome,turns_played=turns,survived_turns=survived,
-                           fruits_eaten=fruits,death_causes=";".join(causes),reward=reward,trained_steps=self.completed_steps,
+                           fruits_eaten=fruits,death_causes=";".join(causes),victory_kind=info["victory_kind"],
+                           bonus=info["reward_bonus"],loss=info["reward_loss"],reward=reward,trained_steps=self.completed_steps,
                            collected_steps=self.num_timesteps,parameters=parameters(self.model))
                 rows.append(row)
                 print(f"[{self.match_log_label}] {self.match_log_model} #{self.episodes} | {outcome} | "

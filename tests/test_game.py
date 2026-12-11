@@ -1,8 +1,9 @@
 from neural_snake.game import Game, Snake, DEATH, FRUIT, WIN
+from neural_snake.rewards import LEGACY_REWARDS, DEFAULT_REWARDS, RewardConfig
 
 
 def scenario(*bodies):
-    g = Game(fruit_count=0)
+    g = Game(fruit_count=0,reward_config=LEGACY_REWARDS)
     g.snakes = [Snake(list(body)) for body in bodies]
     g.snakes += [Snake([], alive=False) for _ in range(4-len(bodies))]
     return g
@@ -102,3 +103,23 @@ def test_death_diagnostics_do_not_change_rules():
     g=scenario([(2,2),(1,2)],[(3,3),(3,2),(4,2)])
     assert g.step([3,1,0,0])==[DEATH,WIN,0,0]
     assert g.snakes[0].death_causes==("other_body",)
+
+
+def test_configured_rewards_and_attribution():
+    import pytest
+    g=scenario([(2,2),(1,2),(0,2)],[(4,2),(5,2)])
+    g.reward_config=DEFAULT_REWARDS
+    assert g.step([3,2,0,0])==pytest.approx([12.01,-8.5,0,0])
+    assert g.snakes[0].victory_kind=="direct"
+    assert g.snakes[0].reward_bonus==pytest.approx(12.01)
+    assert g.snakes[1].reward_loss==8.5
+    g=scenario([(0,1),(1,1)],[(8,8),(8,9)])
+    g.reward_config=DEFAULT_REWARDS
+    g.snakes[0].health=1
+    assert g.step([2,0,0,0])==pytest.approx([-10,10.01,0,0])
+    assert g.snakes[1].victory_kind=="passive"
+    g=scenario([(2,2),(1,2)],[(8,8),(8,9)])
+    g.reward_config=RewardConfig(survival=.02,fruit=.5,wall=-20)
+    g.food={(3,2)}
+    assert g.step([3,0,0,0])==pytest.approx([.52,.02,0,0])
+    assert g.snakes[0].reward_bonus==pytest.approx(.52)

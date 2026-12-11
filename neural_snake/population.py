@@ -22,6 +22,7 @@ from .tournament import schedule
 from .highlights import Highlights, MatchHighlights
 from .adaptive import RewardTrend, maybe_expand, parameter_count
 from .pruning import prune_population
+from .rewards import DEFAULT_REWARDS, RewardConfig
 
 
 def agent_name(i):
@@ -60,6 +61,10 @@ def run_population(args,services,environments):
     output.mkdir(parents=True, exist_ok=True)
     if (output/"population.json").exists() or any(output.glob("model_*.zip")):
         raise FileExistsError("Choose a fresh population directory")
+    reward_path=getattr(args,'reward_config',None)
+    rewards=RewardConfig.load(reward_path) if reward_path else DEFAULT_REWARDS
+    rewards.save(output/'rewards.json')
+    print(f'[Rewards] {rewards.to_dict()}',flush=True)
     count = args.players*2
     validate_pools(args.opponent,args.validation,args.players-1)
     torch.set_num_threads(2)
@@ -67,7 +72,7 @@ def run_population(args,services,environments):
     started = monotonic()
     models = []
     highlights = Highlights(output,[agent_name(i) for i in range(count)])
-    state = dict(phase="preparation", players=args.players, seed=args.seed,
+    state = dict(phase="preparation", players=args.players, seed=args.seed, reward_config=rewards.to_dict(),
                  agents=[dict(name=agent_name(i),status="pending",matches=0,covered=0,
                               wins=0,draws=0,deaths=0,full_draws=0,self_matches=0,reward=0.0,steps=0,saved_steps=0,
                               channels=list(args.channels),features=args.features,parameters=parameter_count(args.channels,args.features),
@@ -138,7 +143,7 @@ def run_population(args,services,environments):
     # Independent initialization; qualification uses a single active game at a time.
     for i in range(count):
         env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=training,
-                           rotation=Rotation(len(training),args.players-1),track_board=True),
+                           rotation=Rotation(len(training),args.players-1),track_board=True,reward_config=rewards),
                            n_envs=1,seed=args.seed+i)
         try:
             model = create_model(env,args.channels,args.features,args.seed+i)
@@ -252,7 +257,7 @@ def run_population(args,services,environments):
         with match_history.open("a",newline="",encoding="utf-8") as stream:
             writer=csv.writer(stream)
             if stream.tell()==0:
-                writer.writerow(["cycle","round","arena","model","opponents","outcome","turns_played","survived_turns","fruits_eaten","death_causes","reward"])
+                writer.writerow(["cycle","round","arena","model","opponents","outcome","turns_played","survived_turns","fruits_eaten","death_causes","victory_kind","bonus","loss","reward"])
             for arena,r in enumerate(results,1):
                 for i in r["group"]:
                     name=agent_name(i)
@@ -263,7 +268,7 @@ def run_population(args,services,environments):
                     fruits=r["fruits_eaten"][str(i)]
                     reward=r["rewards"][str(i)]
                     causes=r["death_causes"][str(i)]
-                    writer.writerow([state["cycle"],state["round"],arena,name,others,outcome,played,survived,fruits,";".join(causes),reward])
+                    writer.writerow([state["cycle"],state["round"],arena,name,others,outcome,played,survived,fruits,";".join(causes),r["victory_kind"][str(i)],r["reward_bonus"][str(i)],r["reward_loss"][str(i)],reward])
                     print(f"[Self-Play] {name} | cycle {state['cycle']} round {state['round']} | {outcome} | "
                           f"survived {survived}/{played} turns | fruits {fruits} | reward {reward:+.2f} | cause {'+'.join(causes) or '-'} | vs {others}",flush=True)
     # Seeds are independent from the qualification and held-out validation ranges.
@@ -305,7 +310,7 @@ def run_population(args,services,environments):
             state["arenas"] = [None,None]
             results,buffers = [],{}
             for arena,group in enumerate(pair):
-                result, trajectories=play_match(models,group,seed,learn=True,
+                result, trajectories=play_match(models,group,seed,learn=True,reward_config=rewards,
                     on_frame=match_observer(arena,group))
                 seed+=1
                 results.append(result)
@@ -329,7 +334,8 @@ def run_population(args,services,environments):
                     a["full_draws"]+=int(result["full_board_draw"])
                     a["cycle_integrals"]+=int(result["full_board_draw"])
                     a["reward"]+=result["rewards"][str(i)]
-                    trends[i].record(result["rewards"][str(i)],i not in result["survivors"])
+                    trends[i].record(result["rewards"][str(i)],i not in result["survivors"],
+                                     bonus=result["reward_bonus"][str(i)],loss=result["reward_loss"][str(i)])
                     a.update(reward_trend=trends[i].summary(),trend_matches=min(len(trends[i].samples),trends[i].window))
             # Growth is allowed at a completed PPO batch boundary; waiting
             # for a coincident cycle boundary could starve adaptation.
@@ -365,7 +371,7 @@ def run_population(args,services,environments):
                 if stop.exists():
                     verified=False
                     break
-                result,_=play_match(models,group,seed,learn=False,
+                result,_=play_match(models,group,seed,learn=False,reward_config=rewards,
                      on_frame=match_observer(arena,group))
                 seed+=1
                 if result["full_board_draw"]:
@@ -412,7 +418,7 @@ def run_population(args,services,environments):
                 print(f"[Validation] Model {name}: {done}/{total} matches",flush=True)
             report=validate(model,heldout,args.validation,args.players,args.validation_rounds,
                             args.seed+2**31,directory,stop_path=stop,observer_factory=validation_observer,
-                            on_progress=validation_progress)
+                            on_progress=validation_progress,reward_config=rewards)
             highlights.publish(force=True)
             reports[agent_name(i)]=report
             write_json(output/"validation.json",reports)
@@ -458,7 +464,7 @@ class PopulationTelemetry(Telemetry):
             if self.skip_mixed_episode:
                 self.skip_mixed_episode=False
             else:
-                self.trend.record(info["episode"]["r"],info["died"])
+                self.trend.record(info["episode"]["r"],info["died"],bonus=info["reward_bonus"],loss=info["reward_loss"])
         # DummyVecEnv resets automatically; terminal_board is the real event frame.
         result=super()._on_step()
         if self.recorder is None:
@@ -507,6 +513,7 @@ def main():
     p.add_argument("--opponent",action="append",default=[])
     p.add_argument("--validation",action="append",default=[])
     p.add_argument("--validation-rounds",type=int,default=20)
+    p.add_argument("--reward-config",type=Path,help="JSON reward profile (default: shaped rewards)")
     p.add_argument("--output",type=Path,required=True)
     args=p.parse_args()
     if args.matches<0 or not 0<=args.seed<2**31-8 or min(args.channels)<1 or args.features<1 or args.validation_rounds<1:

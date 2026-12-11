@@ -122,3 +122,9 @@ def test_more_bonus_does_not_hide_larger_penalties():
         for i in range(100):
             tracker.record(fruits*.1-(10 if i<deaths else 0),i<deaths)
     assert tracker.stalled(1000)
+
+
+def test_actual_reward_components_are_used_for_growth():
+    tracker=RewardTrend()
+    tracker.record(-8.1,True,bonus=.4,loss=8.5)
+    assert tracker.summary()==pytest.approx(dict(bonus=.4,loss=8.5,net=-8.1))

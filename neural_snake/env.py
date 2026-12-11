@@ -6,6 +6,7 @@ from gymnasium import spaces
 import numpy as np
 
 from .game import Game
+from .rewards import DEFAULT_REWARDS
 
 
 def observe(game, player):
@@ -29,8 +30,9 @@ def observe(game, player):
 
 
 class SnakeEnv(gym.Env):
-    def __init__(self, opponent=None, size=15, max_turns=1000, opponent_pool=None, track_board=False, players=4, rotation=None, fixed_lineup=None):
+    def __init__(self, opponent=None, size=15, max_turns=1000, opponent_pool=None, track_board=False, players=4, rotation=None, fixed_lineup=None, reward_config=DEFAULT_REWARDS):
         super().__init__()
+        self.reward_config = reward_config
         self.size = size
         self.players = players
         self.rotation = rotation
@@ -52,7 +54,7 @@ class SnakeEnv(gym.Env):
         super().reset(seed=seed)
         self.game_id = str(uuid4())
         self.game = Game(size=self.size, max_turns=self.max_turns,
-                         seed=int(self.np_random.integers(2**32)), players=self.players)
+                         seed=int(self.np_random.integers(2**32)), players=self.players, reward_config=self.reward_config)
         if self.rotation is not None or self.fixed_lineup is not None:
             self.lineup = self.rotation.next() if self.rotation is not None else tuple(self.fixed_lineup)
         elif self.opponent_pool:
@@ -86,6 +88,9 @@ class SnakeEnv(gym.Env):
                 "survived_turns": self.game.snakes[0].survived_turns,
                 "fruits_eaten": self.game.snakes[0].fruits_eaten,
                 "death_causes": self.game.snakes[0].death_causes,
+                "reward_bonus": self.game.snakes[0].reward_bonus,
+                "reward_loss": self.game.snakes[0].reward_loss,
+                "victory_kind": self.game.snakes[0].victory_kind,
                 "draw": truncated or self.game.full_board_draw, "lineup": self.lineup, "full_board_draw": self.game.full_board_draw}
         if self.track_board and (terminated or truncated):
             from .telemetry import snapshot

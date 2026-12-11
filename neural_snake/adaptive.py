@@ -45,11 +45,16 @@ class RewardTrend:
         # Retain only a small, independent copy of recent on-policy states.
         self.calibration=sample_observations(observations)
 
-    def record(self, reward, died):
+    def record(self, reward, died, *, bonus=None, loss=None):
         # The only negative component is the original death penalty. A fatal
         # fruit pickup contributes to BOTH components, not just the net sign.
-        loss = -DEATH if died else 0.0
-        bonus = max(0.0, float(reward)+loss)
+        # Legacy callers can still supply fixed-reward outcomes; production
+        # passes the exact accumulated components from the simulator.
+        if bonus is None and loss is None:
+            loss = -DEATH if died else 0.0
+            bonus = max(0.0, float(reward)+loss)
+        if bonus is None or loss is None or not all(math.isfinite(x) and x>=0 for x in (bonus,loss)):
+            raise ValueError('Invalid reward components')
         if not math.isfinite(float(reward)):
             raise ValueError("Non-finite match reward")
         self.samples.append((bonus,loss))

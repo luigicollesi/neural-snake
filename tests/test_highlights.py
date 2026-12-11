@@ -1,5 +1,6 @@
 """Real game transitions, bounded memory and per-member isolation."""
 from neural_snake.game import Game, Snake
+from neural_snake.rewards import LEGACY_REWARDS
 from neural_snake.highlights import Highlights, MatchHighlights, BEFORE, AFTER
 from neural_snake.telemetry import snapshot
 import json
@@ -8,7 +9,7 @@ import json
 def test_fruit_and_death_same_turn(tmp_path):
     store=Highlights(tmp_path,"AB")
     record=MatchHighlights(store,"self_play",["A","B"],[(0,"A"),(1,"B")])
-    game=Game(players=2,size=7,fruit_count=0,seed=1)
+    game=Game(players=2,size=7,fruit_count=0,seed=1,reward_config=LEGACY_REWARDS)
     game.snakes=[Snake([(2,2),(2,3),(2,4)]),Snake([(4,2),(4,3),(4,4),(4,5)]),
                  Snake([],alive=False),Snake([],alive=False)]
     game.food={(3,2)}

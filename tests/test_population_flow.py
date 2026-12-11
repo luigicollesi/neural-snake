@@ -42,7 +42,7 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
             return "match_limit"
         return "all_opponents_beaten"
 
-    def play(models,group,seed,*,learn,on_frame):
+    def play(models,group,seed,*,learn,on_frame,reward_config):
         key="learn" if learn else "verify"
         calls[key]+=1
         # All learning rounds fill the board, first frozen match fails in retry case.
@@ -50,7 +50,8 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
         return dict(group=list(group),winner=None,full_board_draw=success,turns=10,
                     occupancy=1.0 if success else .5,rewards={str(i):0.0 for i in group},
                     turns_played={str(i):10 for i in group},survived_turns={str(i):10 for i in group},
-                    fruits_eaten={str(i):0 for i in group},death_causes={str(i):() for i in group},survivors=list(group)),{i:SimpleNamespace(buffer_size=256) for i in group} if learn else {}
+                    fruits_eaten={str(i):0 for i in group},death_causes={str(i):() for i in group},reward_bonus={str(i):0. for i in group},
+                    reward_loss={str(i):0. for i in group},victory_kind={str(i):"" for i in group},survivors=list(group)),{i:SimpleNamespace(buffer_size=256) for i in group} if learn else {}
 
     def update(models,buffers):
         assert set(buffers)==set(range(4))

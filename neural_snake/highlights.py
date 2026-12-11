@@ -76,14 +76,16 @@ class MatchHighlights:
             if not old["alive"]:
                 continue
             events=[]
+            components=board.get('reward_components')
+            values=components[seat] if components is not None else dict(fruit=FRUIT,death=DEATH,win=WIN)
             # Game.step grows even when the same move is fatal; components
             # must be displayed separately, not inferred from reward sign.
             if len(new["body"])>len(old["body"]):
-                events.append(("fruit",FRUIT))
+                events.append(("fruit",values["fruit"]))
             if not new["alive"]:
-                events.append(("death",DEATH))
+                events.append(("death",values["death"]))
             if board["winner"]==seat:
-                events.append(("win",WIN))
+                events.append(("win",values["win"]))
             if board["full_board_draw"]:
                 events.append(("full_board_draw",0.0))
             for kind,reward in events:
