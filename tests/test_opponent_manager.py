@@ -204,6 +204,9 @@ def test_caterpillar_bookworm_recipe_preserves_upstream_build_and_tests(tmp_path
     assert b"libssl3 libcurl4" in fixed
     assert b"RUN /usr/bin/cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release" in fixed
     assert b"cmake --config Release" not in fixed
+    assert b"sed -i 's/const Point& neck = /const Point neck = /'" in fixed
+    assert fixed.index(b"sed -i")<fixed.index(b"RUN /usr/bin/cmake -S")
+    assert b"grep -Fqx '    const Point neck = you_.body.Head().Next().Pos();'" in fixed
     assert b"RUN cmake --build /build --target battlesnake_hungry" in fixed
     assert b"RUN cd /build/ && /build/battlesnake_hungry_test" in fixed
     assert b"RUN ldd /app/battlesnake_hungry" in fixed

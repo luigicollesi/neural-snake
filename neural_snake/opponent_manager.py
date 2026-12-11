@@ -76,6 +76,16 @@ def dockerfile_content(slug, path, recipe):
             content=content.replace(old_config,new_config)
         elif content.count(new_config)!=1:
             raise RuntimeError("Caterpillar CMake configure command changed")
+        # Piece::Next() returns a temporary; Pos() returns a reference to its
+        # member. Copy the Point before destruction (upstream neck test fails
+        # with the dangling reference in optimized builds). Patch only the
+        # copied source inside the image, not the persistent Git checkout.
+        neck_fix=(
+            b"RUN grep -Fqx '    const Point& neck = you_.body.Head().Next().Pos();' /src/move_comparator.cpp "
+            b"&& sed -i 's/const Point& neck = /const Point neck = /' /src/move_comparator.cpp "
+            b"&& grep -Fqx '    const Point neck = you_.body.Head().Next().Pos();' /src/move_comparator.cpp\n"
+        )
+        content=content.replace(new_config,neck_fix+new_config)
         # Preserve upstream build/test instructions and fail if shared libraries
         # required by the server are missing in the runtime image.
         copy=b"COPY --from=builder /build/battlesnake_hungry /app/\n"
