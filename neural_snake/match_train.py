@@ -66,9 +66,11 @@ def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interva
     different learner. Keep callbacks, environment and PPO state alive.
     """
     env = model.get_env()
-    checkpoint = UpdatedCheckpoint(output / "checkpoints", interval=checkpoint_interval,
-                                   retain=3 if hasattr(monitor,"after_update") else None)
-    _, callback = model._setup_learn(1, callback=[checkpoint, monitor],
+    callbacks=[monitor]
+    if checkpoint_interval is not None:
+        callbacks.insert(0,UpdatedCheckpoint(output / "checkpoints", interval=checkpoint_interval,
+                                             retain=3 if hasattr(monitor,"after_update") else None))
+    _, callback = model._setup_learn(1, callback=callbacks,
                                     reset_num_timesteps=False, tb_log_name="match")
     try:
         callback.on_training_start(locals(), globals())
@@ -108,7 +110,7 @@ def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interva
     finally:
         # SB3 callbacks retain locals, including models, envs and one another.
         # Release the references, without calling checkpoint hooks on a failed update.
-        for item in (callback, checkpoint, monitor):
+        for item in (callback,*callbacks):
             item.locals = {}
             item.globals = {}
 

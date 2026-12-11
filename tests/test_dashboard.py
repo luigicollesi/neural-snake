@@ -170,3 +170,32 @@ def test_experimental_command_and_budget(tmp_path):
     state=dict(experiment=True,phase="experiment",budget=512,agents=agents)
     assert dashboard.phase_progress(state,{})[:2]==(1024,2048)
     assert dashboard.member_progress(state,agents[0])=="256/512"
+
+
+@pytest.mark.skipif(os.name=="posix" and not os.environ.get("DISPLAY"),reason="Requires a Tk display")
+def test_experiment_dashboard_metrics(monkeypatch,tmp_path):
+    from neural_snake import opponents
+    monkeypatch.setattr(opponents,"config_path",lambda:tmp_path/"opponents.json")
+    monkeypatch.setattr(Path,"home",lambda:tmp_path)
+    root=tk.Tk()
+    app=dashboard.Dashboard(root)
+    try:
+        app.players.set("Experimento 1x1")
+        app.refresh_idle()
+        root.update_idletasks()
+        assert app.metric_titles["qualified"].get()=="Orçamento concluído"
+        agents=[dict(name=n,method=m,status="queued",steps=256,matches=5,self_matches=0,
+                     qualifying_win_rate=.2,mean_survived_turns=8.,mean_fruits=.5,
+                     trend_matches=5,reward_trend=dict(net=-8.),curve=[dict(steps=256,survival=8.)])
+                for n,m in zip("ABCD",("PPO","PPO vf=0.1","PPO SB3","Double DQN"))]
+        app.population_data=dict(experiment=True,phase="experiment",players=2,agents=agents,
+                                 budget=512,cycle=1,elapsed_seconds=10,opponent_count=2)
+        app.update_population()
+        app.draw_arenas()
+        app.draw_chart()
+        assert app.metrics["qualified"].get()=="0 / 4"
+        assert app.table.item("D","values")[0]=="D · Double DQN"
+        assert app.table.item("D","values")[3]=="8.00"
+        assert app.percent.get()=="50%"
+    finally:
+        app.close()

@@ -87,3 +87,18 @@ def test_periodic_retention_keeps_three_recent_checkpoints(tmp_path):
         assert {p.name for p in tmp_path.glob("*.zip")}=={"ppo_24_steps.zip","ppo_32_steps.zip","ppo_40_steps.zip"}
     finally:
         model.get_env().close()
+
+
+def test_verified_atomic_save_preserves_previous_on_failure(tmp_path):
+    from neural_snake.checkpoint import atomic_save
+    path=tmp_path/"model.zip"
+    path.write_bytes(b"previous")
+    class Model:
+        def save(self,target):
+            target.write_bytes(b"candidate")
+    def reject(model,path):
+        raise ValueError("invalid candidate")
+    with pytest.raises(ValueError,match="invalid candidate"):
+        atomic_save(Model(),path,verify=reject)
+    assert path.read_bytes()==b"previous"
+    assert not list(tmp_path.glob("*.partial.zip"))

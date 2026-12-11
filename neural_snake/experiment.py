@@ -127,7 +127,7 @@ def restore_rng(state):
 
 def run(args, pool_factory=None):
     validate_experiment_refs(args.opponent)
-    if args.steps<SLICE or args.steps%SLICE or min(args.channels)<1 or args.features<1:
+    if args.steps<SLICE or args.steps%SLICE or not args.channels or min(args.channels)<1 or args.features<1:
         raise ValueError("Steps must be a positive multiple of 256; architecture must be positive")
     output=args.output
     output.mkdir(parents=True,exist_ok=True)
@@ -183,7 +183,7 @@ def run(args, pool_factory=None):
                                             highlights,publish)
                 monitors.append(monitor)
                 if i<2:
-                    session=match_batches(model,monitor,None,directory,capacity=BATCH,yield_updates=True)
+                    session=match_batches(model,monitor,None,directory,capacity=BATCH,yield_updates=True,checkpoint_interval=None)
                     stack.callback(session.close)
                     sessions[i]=session
                 random_states.append(rng_state())
