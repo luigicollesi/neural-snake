@@ -12,7 +12,7 @@ from stable_baselines3.common.env_util import make_vec_env
 from .checkpoint import atomic_save
 from .env import SnakeEnv
 from .match_train import train_matches, validate
-from .network import create_model
+from .network import create_model, ppo_metrics
 from .opponents import load_opponents, opponent_name, parse_external
 from .opponent_manager import OpponentManager, StartupCancelled
 from .rotation import Rotation, MatchGoal, validate_pools, validation_lineups
@@ -241,7 +241,9 @@ def run_population(args,services,environments):
         finally:
             buffers.clear()
         for i,m in enumerate(models):
-            state["agents"][i]["steps"]=m.num_timesteps
+            a=state["agents"][i]
+            a["steps"]=m.num_timesteps
+            a["ppo"]=ppo_metrics(m)
         state["pending_steps"]=0
     while not stop.exists():
         state["cycle"] += 1
@@ -285,6 +287,12 @@ def run_population(args,services,environments):
                     a["reward"]+=result["rewards"][str(i)]
                     trends[i].record(result["rewards"][str(i)],i not in result["survivors"])
                     a.update(reward_trend=trends[i].summary(),trend_matches=min(len(trends[i].samples),trends[i].window))
+            # Growth is allowed at a completed PPO batch boundary; waiting
+            # for a coincident cycle boundary could starve adaptation.
+            if not cycle_full and not batch.rounds and not stop.exists():
+                for i,model in enumerate(models):
+                    maybe_expand(model,trends[i],state["agents"][i],output/agent_name(i),
+                                 "self_play",(args.seed+model.num_timesteps+i)%2**31)
             log_round(results)
             state["completed_rounds"]=r
             publish()
@@ -294,9 +302,6 @@ def run_population(args,services,environments):
                 last_round_log=now
         if cycle_full or stop.exists():
             flush_batch()
-        if not stop.exists() and not cycle_full and not batch.rounds:
-            for i,model in enumerate(models):
-                maybe_expand(model,trends[i],state["agents"][i],output/agent_name(i),"self_play",(args.seed+model.num_timesteps+i)%2**31)
         save_models(force=cycle_full or stop.exists())
         highlights.publish(force=True)
         publish()
@@ -429,7 +434,7 @@ class PopulationTelemetry(Telemetry):
         if self.last_publish!=previous:
             self.agent.update(matches=self.goal.matches,covered=len(self.goal.covered),
                               streak=self.goal.streak,qualifying_wins=self.wins,
-                              steps=self.completed_steps,reward_trend=self.trend.summary(),
+                              steps=self.completed_steps,ppo=ppo_metrics(self.model),reward_trend=self.trend.summary(),
                               trend_matches=min(len(self.trend.samples),self.trend.window),
                               qualifying_win_rate=sum(x[0] for x in self.recent)/len(self.recent) if self.recent else None)
             self.state["arenas"][0]=dict(group=[self.agent["name"]],board=self.board,

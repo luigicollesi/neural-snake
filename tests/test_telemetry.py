@@ -30,6 +30,9 @@ def test_records_real_terminal_and_live_board(tmp_path):
     with (tmp_path/"history.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     assert rows[-1]["status"] == "completed"
+    assert data["approx_kl"] is not None
+    assert data["optimizer_epochs"]>0
+    assert "clip_fraction" in rows[-1]
 
 
 class RequestStop(BaseCallback):

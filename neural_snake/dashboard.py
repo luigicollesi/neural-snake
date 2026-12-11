@@ -659,6 +659,8 @@ class Dashboard:
                     detail+=f" · {p.get('tested',0)}/{p['games']} testes"
             if phase=="self_play":
                 detail+=f"  •  Rodadas concluídas: {data.get('completed_rounds',0)}/{data['rounds']}"
+                if data.get("pending_steps"):
+                    detail+=f" · {data['pending_steps']} transições em coleta"
             if data.get("active_agent"):
                 detail+=f"  •  Rede {data['active_agent']}"
                 active=next((a for a in agents if a["name"]==data["active_agent"]),{})

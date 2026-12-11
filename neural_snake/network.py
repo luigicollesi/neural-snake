@@ -1,4 +1,5 @@
 """Small configurable CNN; deliberately no handcrafted strategy features."""
+import math
 import torch
 from torch import nn
 from stable_baselines3 import PPO
@@ -58,3 +59,14 @@ def frozen_pool(paths):
 
 def parameters(model):
     return sum(p.numel() for p in model.policy.parameters())
+
+
+def ppo_metrics(model):
+    """Last optimizer diagnostics; unavailable/nonfinite values are explicit nulls."""
+    values=getattr(getattr(model,"_logger",None),"name_to_value",{})
+    result={}
+    for name in ("approx_kl","clip_fraction","entropy_loss","explained_variance","value_loss"):
+        value=values.get("train/"+name)
+        result[name]=float(value) if value is not None and math.isfinite(float(value)) else None
+    result["optimizer_epochs"]=int(getattr(model,"_n_updates",0))
+    return result
