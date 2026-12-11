@@ -1,6 +1,7 @@
 """Small configurable CNN; deliberately no handcrafted strategy features."""
 import torch
 from torch import nn
+from stable_baselines3 import PPO
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 
 
@@ -19,3 +20,35 @@ class SnakeCNN(BaseFeaturesExtractor):
 
     def forward(self, observations):
         return self.projection(self.conv(observations))
+
+
+def policy_kwargs(channels, features):
+    """Single architecture contract for training and structural transformations."""
+    return dict(features_extractor_class=SnakeCNN,
+                features_extractor_kwargs=dict(channels=tuple(channels), features_dim=features),
+                normalize_images=False, net_arch=dict(pi=[], vf=[]))
+
+
+def create_model(env, channels, features, seed, resume=None, verbose=0):
+    """Create the same PPO policy for step-based and match-based training."""
+    if resume:
+        return PPO.load(resume, env=env, device="cpu", seed=seed)
+    return PPO("CnnPolicy", env, device="cpu", seed=seed, verbose=verbose,
+               n_steps=256, batch_size=128 if env.num_envs > 1 else 64,
+               gamma=0.995, gae_lambda=0.95, learning_rate=3e-4,
+               ent_coef=0.01, policy_kwargs=policy_kwargs(channels, features))
+
+
+def frozen_opponent(model):
+    """Adapt an immutable checkpoint to the environment's opponent interface."""
+    if model is None:
+        return None
+    return lambda obs: model.predict(obs, deterministic=False)[0]
+
+
+def frozen_pool(paths):
+    return [frozen_opponent(PPO.load(path, device="cpu")) for path in paths]
+
+
+def parameters(model):
+    return sum(p.numel() for p in model.policy.parameters())

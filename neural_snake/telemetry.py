@@ -7,6 +7,8 @@ from time import monotonic
 
 from stable_baselines3.common.callbacks import BaseCallback
 
+from .network import parameters
+
 
 class StopAtBoundary(Exception):
     """A stop request observed before collecting a new PPO rollout."""
@@ -102,7 +104,7 @@ class Telemetry(BaseCallback):
                     draw_rate=sum(x[2] for x in self.recent)/n if n else None,
                     mean_reward=sum(x[3] for x in self.recent)/n if n else None,
                     mean_turns=sum(x[4] for x in self.recent)/n if n else None,
-                    parameters=sum(p.numel() for p in self.model.policy.parameters()))
+                    parameters=parameters(self.model))
         if self.goal is not None:
             lineup = self.training_env.get_attr('lineup', indices=0)[0]
             data.update(match_limit=self.goal.limit, streak=self.goal.streak,

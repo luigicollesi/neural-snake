@@ -7,24 +7,18 @@ import argparse
 from pathlib import Path
 
 import torch
-from stable_baselines3 import PPO
 from stable_baselines3.common.buffers import RolloutBuffer
 from stable_baselines3.common.env_util import make_vec_env
 
-from .checkpoint import atomic_save, prepare_output
+from .checkpoint import UpdatedCheckpoint, atomic_save, prepare_output
 from .env import SnakeEnv
-from .network import SnakeCNN
+from .network import create_model, frozen_pool
+from .evaluate import play_episode
 from .rotation import Rotation, MatchGoal, validate_pools, validation_lineups
-from .telemetry import Telemetry, write_json
+from .telemetry import Telemetry, StopAtBoundary, write_json
 
 
-def frozen_pool(paths):
-    models = [PPO.load(path, device="cpu") for path in paths]
-    return [lambda obs, model=model: model.predict(obs, deterministic=False)[0]
-            for model in models]
-
-
-def collect(model, env, monitor, goal, capacity=256):
+def collect(model, env, callback, goal, capacity=256):
     """Collect up to capacity, stopping exactly at the final permitted match."""
     buffer = RolloutBuffer(capacity, model.observation_space, model.action_space,
                            device=model.device, gamma=model.gamma,
@@ -50,8 +44,8 @@ def collect(model, env, monitor, goal, capacity=256):
         model._last_episode_starts = dones
         if dones[0]:
             goal.record(infos[0]["lineup"], infos[0]["won"])
-        monitor.update_locals({"infos": infos})
-        monitor.on_step()
+        callback.update_locals({"infos": infos})
+        callback.on_step()
         if goal.reason:
             break
     used = capacity if buffer.full else buffer.pos
@@ -65,26 +59,25 @@ def collect(model, env, monitor, goal, capacity=256):
     model.rollout_buffer = buffer
 
 
-def train_matches(model, monitor, goal, output, capacity=256):
+def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interval=8192):
     env = model.get_env()
-    _, callback = model._setup_learn(1, callback=monitor,
+    checkpoint = UpdatedCheckpoint(output / "checkpoints", interval=checkpoint_interval)
+    _, callback = model._setup_learn(1, callback=[checkpoint, monitor],
                                     reset_num_timesteps=False, tb_log_name="match")
     callback.on_training_start(locals(), globals())
-    last_saved = model.num_timesteps
     reason = None
     while not goal.reason:
-        if (output / "stop.request").exists():
+        try:
+            callback.on_rollout_start()
+        except StopAtBoundary:
             reason = "manual_stop"
             break
-        collect(model, env, monitor, goal, capacity)
+        collect(model, env, callback, goal, capacity)
         # Neural Snake uses constant learning-rate and clip schedules.
         model._current_progress_remaining = 1.0
         model.train()
         monitor.completed_steps = model.num_timesteps
         monitor.publish(force=True)
-        if model.num_timesteps-last_saved >= 8192:
-            atomic_save(model, output/"checkpoints"/f"ppo_{model.num_timesteps}_steps.zip")
-            last_saved = model.num_timesteps
     callback.on_training_end()
     return goal.reason or reason
 
@@ -109,17 +102,8 @@ def validate(model, pool, paths, players, rounds, seed, output):
             break
         torch.manual_seed(seed+i)
         env = SnakeEnv(players=players, opponent_pool=pool, fixed_lineup=lineup)
-        obs, _ = env.reset(seed=seed+i)
-        total = 0.0
-        while True:
-            action, _ = model.predict(obs, deterministic=True)
-            obs, reward, done, truncated, info = env.step(action)
-            total += reward
-            if done or truncated:
-                break
-        results.append(dict(opponents=[str(paths[j]) for j in lineup],
-                            won=info["won"], died=info["died"], draw=info["draw"],
-                            turns=info["turns"], reward=total))
+        result = play_episode(model, env, seed+i)
+        results.append(dict(opponents=[str(paths[j]) for j in lineup], **result))
         env.close()
         write_json(output/"validation.json", validation_report(results, len(lineups), paths))
     report = validation_report(results, len(lineups), paths)
@@ -151,16 +135,7 @@ def main():
     env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=pool,
                                        rotation=rotation, track_board=True),
                        n_envs=1, seed=args.seed)
-    if args.resume:
-        model = PPO.load(args.resume, env=env, device="cpu", seed=args.seed)
-    else:
-        model = PPO("CnnPolicy", env, device="cpu", seed=args.seed, n_steps=256,
-                    batch_size=64, gamma=0.995, gae_lambda=0.95,
-                    learning_rate=3e-4, ent_coef=0.01,
-                    policy_kwargs=dict(features_extractor_class=SnakeCNN,
-                        features_extractor_kwargs=dict(channels=tuple(args.channels),
-                                                       features_dim=args.features),
-                        normalize_images=False, net_arch=dict(pi=[], vf=[])))
+    model = create_model(env, args.channels, args.features, args.seed, args.resume)
     monitor = Telemetry(args.output, None, goal=goal, opponent_names=[f"{p.parent.name}/{p.name}" for p in args.opponent])
     reason = train_matches(model, monitor, goal, args.output)
     atomic_save(model, args.output/"model.zip")

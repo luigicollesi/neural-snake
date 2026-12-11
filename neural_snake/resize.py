@@ -10,7 +10,7 @@ from stable_baselines3 import PPO
 
 from .checkpoint import atomic_save, prepare_output
 from .env import SnakeEnv
-from .network import SnakeCNN
+from .network import SnakeCNN, policy_kwargs, parameters
 
 
 def convs(extractor):
@@ -20,10 +20,6 @@ def convs(extractor):
 def dimensions(model):
     extractor = model.policy.features_extractor
     return [layer.out_channels for layer in convs(extractor)], extractor.features_dim
-
-
-def parameters(model):
-    return sum(p.numel() for p in model.policy.parameters())
 
 
 def select(layer, count, mode, rng):
@@ -76,9 +72,7 @@ def resize(source, channels, features, mode, seed=42):
                 gae_lambda=source.gae_lambda, learning_rate=source.learning_rate,
                 ent_coef=source.ent_coef, clip_range=source.clip_range,
                 vf_coef=source.vf_coef, max_grad_norm=source.max_grad_norm,
-                policy_kwargs=dict(features_extractor_class=SnakeCNN,
-                    features_extractor_kwargs=dict(channels=tuple(channels), features_dim=features),
-                    normalize_images=False, net_arch=dict(pi=[], vf=[])))
+                policy_kwargs=policy_kwargs(channels, features))
     old, new = source.policy.features_extractor, model.policy.features_extractor
     rng = torch.Generator().manual_seed(seed)
     incoming = torch.arange(source.observation_space.shape[0])

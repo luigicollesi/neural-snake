@@ -10,22 +10,16 @@ import torch
 from stable_baselines3 import PPO
 
 from .env import SnakeEnv
-from .resize import parameters
+from .network import frozen_opponent, parameters
+from .evaluate import play_episode
 
 
 def wins(model, opponent, games, seed):
-    env = SnakeEnv(opponent=(lambda obs: opponent.predict(obs, deterministic=False)[0])
-                   if opponent is not None else None)
+    env = SnakeEnv(opponent=frozen_opponent(opponent))
     results = []
     for i in range(games):
         torch.manual_seed(seed+i)
-        obs, _ = env.reset(seed=seed+i)
-        while True:
-            action, _ = model.predict(obs, deterministic=True)
-            obs, _, done, truncated, info = env.step(action)
-            if done or truncated:
-                results.append(int(info["won"]))
-                break
+        results.append(int(play_episode(model, env, seed+i)["won"]))
     env.close()
     return np.asarray(results)
 

@@ -16,9 +16,11 @@ def test_exact_cap_and_partial_update(tmp_path):
                                        opponent_pool=pool, rotation=Rotation(2,1)), n_envs=1)
     model = PPO("MlpPolicy", env, n_steps=8, batch_size=8, n_epochs=1, device="cpu", seed=7)
     monitor = Telemetry(tmp_path, None, goal=goal)
-    assert train_matches(model, monitor, goal, tmp_path, capacity=8) == "match_limit"
+    assert train_matches(model, monitor, goal, tmp_path, capacity=8, checkpoint_interval=1) == "match_limit"
     assert model.num_timesteps == goal.matches == monitor.episodes == 1
     assert model._n_updates == 1
+    checkpoint = PPO.load(tmp_path / 'checkpoints/ppo_1_steps.zip', device='cpu')
+    assert checkpoint.num_timesteps == checkpoint._n_updates == 1
     assert monitor.completed_steps == 1
     assert model.rollout_buffer.buffer_size == 1
     assert json.loads((tmp_path/"live.json").read_text())["episodes"] == 1

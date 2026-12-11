@@ -6,12 +6,11 @@ import platform
 
 import numpy as np
 import torch
-from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
 
 from .checkpoint import UpdatedCheckpoint, atomic_save, prepare_output
 from .env import SnakeEnv
-from .network import SnakeCNN
+from .network import create_model, frozen_pool, parameters
 
 
 def main():
@@ -30,22 +29,10 @@ def main():
         p.error("steps, envs and architecture sizes must be positive")
     torch.set_num_threads(2)
     prepare_output(args.output)
-    frozen = [PPO.load(path, device="cpu") for path in args.opponent]
-    pool = [lambda obs, policy=policy: policy.predict(obs, deterministic=False)[0]
-            for policy in frozen]
+    pool = frozen_pool(args.opponent)
     env = make_vec_env(lambda: SnakeEnv(opponent_pool=pool, track_board=args.telemetry),
                        n_envs=args.envs, seed=args.seed)
-    if args.resume:
-        model = PPO.load(args.resume, env=env, device="cpu", seed=args.seed)
-    else:
-        model = PPO("CnnPolicy", env, device="cpu", seed=args.seed, verbose=1,
-                    n_steps=256, batch_size=128 if args.envs > 1 else 64,
-                    gamma=0.995, gae_lambda=0.95, learning_rate=3e-4,
-                    ent_coef=0.01, policy_kwargs=dict(
-                        features_extractor_class=SnakeCNN,
-                        features_extractor_kwargs=dict(channels=tuple(args.channels),
-                                                       features_dim=args.features),
-                        normalize_images=False, net_arch=dict(pi=[], vf=[])))
+    model = create_model(env, args.channels, args.features, args.seed, args.resume, verbose=1)
     callback = UpdatedCheckpoint(args.output / "checkpoints")
     starting_steps = model.num_timesteps
     stopped = False
@@ -67,7 +54,7 @@ def main():
                 "seed": args.seed, "envs": args.envs, "stopped": stopped,
                 "resumed_from": str(args.resume) if args.resume else None,
                 "opponents": [str(path) for path in args.opponent] or ["random"],
-                "policy_parameters": sum(p.numel() for p in model.policy.parameters()),
+                "policy_parameters": parameters(model),
                 "architecture": model.policy.features_extractor_kwargs,
                 "python": platform.python_version(), "torch": str(torch.__version__),
                 "numpy": np.__version__}

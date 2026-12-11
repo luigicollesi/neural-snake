@@ -49,10 +49,10 @@ class SnakeEnv(gym.Env):
                          seed=int(self.np_random.integers(2**32)), players=self.players)
         if self.rotation is not None or self.fixed_lineup is not None:
             self.lineup = self.rotation.next() if self.rotation is not None else tuple(self.fixed_lineup)
-            self.episode_opponents = [self.opponent_pool[i] for i in self.lineup] + [None]*(3-len(self.lineup))
         elif self.opponent_pool:
             self.lineup = tuple(int(self.np_random.integers(len(self.opponent_pool))) for _ in range(self.players-1))
-            self.episode_opponents = [self.opponent_pool[i] for i in self.lineup] + [None]*(4-self.players)
+        if self.lineup:
+            self.episode_opponents = [self.opponent_pool[i] for i in self.lineup] + [None]*(3-len(self.lineup))
         return observe(self.game, 0), {}
 
     def step(self, action):

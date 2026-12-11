@@ -8,6 +8,20 @@ import torch
 from stable_baselines3 import PPO
 
 from .env import SnakeEnv
+from .network import frozen_opponent
+
+
+def play_episode(model, env, seed):
+    """Run one deterministic learner episode without updating any weights."""
+    obs, _ = env.reset(seed=seed)
+    total = 0.0
+    while True:
+        action, _ = model.predict(obs, deterministic=True)
+        obs, reward, terminated, truncated, info = env.step(action)
+        total += reward
+        if terminated or truncated:
+            return dict(won=info["won"], died=info["died"], draw=info["draw"],
+                        turns=info["turns"], reward=total)
 
 
 def main():
@@ -24,24 +38,16 @@ def main():
     torch.manual_seed(args.seed)
     model = PPO.load(args.model, device="cpu")
     frozen = PPO.load(args.opponent, device="cpu") if args.opponent else None
-    env = SnakeEnv(opponent=(lambda obs: frozen.predict(obs, deterministic=False)[0])
-                   if frozen else None)
+    env = SnakeEnv(opponent=frozen_opponent(frozen))
     wins = deaths = draws = 0
     returns, turns = [], []
     for i in range(args.games):
-        obs, _ = env.reset(seed=args.seed + i)
-        total = 0.0
-        while True:
-            action, _ = model.predict(obs, deterministic=True)
-            obs, reward, terminated, truncated, info = env.step(action)
-            total += reward
-            if terminated or truncated:
-                wins += int(info["won"])
-                deaths += int(info["died"])
-                draws += int(info["draw"])
-                returns.append(total)
-                turns.append(info["turns"])
-                break
+        result = play_episode(model, env, args.seed+i)
+        wins += int(result["won"])
+        deaths += int(result["died"])
+        draws += int(result["draw"])
+        returns.append(result["reward"])
+        turns.append(result["turns"])
     metrics = dict(games=args.games, seed=args.seed, wins=wins, deaths=deaths,
                    draws=draws, win_rate=wins / args.games,
                    mean_reward=float(np.mean(returns)), mean_turns=float(np.mean(turns)),

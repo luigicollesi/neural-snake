@@ -59,11 +59,14 @@ Repeat --opponent in the local training CLI to sample frozen historical checkpoi
     neural_snake/
       game.py       # rules, state, rewards; no neural dependencies
       env.py        # Gymnasium adapter and observation encoding
-      network.py    # configurable CNN
-      train.py      # PPO training and checkpointing
+      network.py    # configurable CNN, shared PPO factory and frozen opponents
+      train.py      # standard step-based PPO training
+      match_train.py # exact match-budget collector and held-out validation
+      rotation.py   # opponent rotation and stopping rule
+      checkpoint.py # atomic saving, periodic checkpoints and recovery
       telemetry.py  # optional real-game samples and training metrics
       dashboard.py  # desktop UI, separate trainer process
-      evaluate.py   # reproducible baseline evaluation
+      evaluate.py   # shared episode runner and baseline evaluation
       resize.py     # growth and pruning
       compare.py    # paired evaluation and CPU benchmark
       export.py     # actor-only export

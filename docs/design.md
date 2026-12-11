@@ -24,3 +24,7 @@ Growth duplicates filters/features and divides outgoing weights by multiplicity.
 ## Audit 0.2.2
 
 CheckpointCallback saved during rollout collection before PPO updates; the new callback saves at the next rollout start and at training end. The regression test observes zero updates at the old step-8 save point and one update in the recovered step-8 checkpoint. Atomic replacement protects against partially written model archives. Recovery chooses the highest complete numbered checkpoint only when a valid final archive is unavailable. Existing experiment output directories are protected. Explicit champion selection must fail if the artifact has no final model, instead of changing the reference. PPO rounds step requests to full rollouts; record actual steps in the manifest. No game rules or rewards changed.
+
+## Maintenance 0.4.1
+
+The standard and match-budget trainers share a PPO factory, architecture configuration, frozen-opponent adapter and checkpoint callback. Evaluation, comparison and held-out validation share the deterministic learner episode runner; each caller retains its original seed schedule. The exact match-budget collector remains separate because standard SB3 learn uses a step budget and fixed rollouts. Rewards, game rules, checkpoint shape, CLI and workflow inputs are unchanged. No dependency upgrade.
