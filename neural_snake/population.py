@@ -79,10 +79,13 @@ def run(args):
         publish()
         monitor = PopulationTelemetry(directory,goal,state,agent,publish,stop,
                                       [opponent_name(p) for p in args.opponent])
-        reason = train_matches(model,monitor,goal,directory)
+        # Never save an unfinished rollout on failure. Existing periodic checkpoints remain recoverable.
+        try:
+            reason = train_matches(model,monitor,goal,directory)
+        finally:
+            model.get_env().close()
         atomic_save(model,output/f"model_{agent_name(i)}.zip")
         agent["saved_steps"]=model.num_timesteps
-        model.get_env().close()
         agent["status"] = "qualified" if reason=="all_opponents_beaten" else reason
         publish()
         if reason=="manual_stop" or stop.exists():

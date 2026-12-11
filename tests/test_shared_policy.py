@@ -30,3 +30,14 @@ def test_shared_episode_is_reproducible_and_does_not_train():
     assert model.num_timesteps == 0
     env.close()
     game.close()
+
+
+def test_frozen_pool_rejects_wrong_board_size(tmp_path):
+    import pytest
+    from neural_snake.network import frozen_pool
+    env=make_vec_env(lambda: SnakeEnv(size=7),n_envs=1)
+    model=create_model(env,[4],8,42)
+    model.save(tmp_path/"wrong")
+    with pytest.raises(ValueError,match="Incompatible"):
+        frozen_pool([tmp_path/"wrong.zip"])
+    env.close()

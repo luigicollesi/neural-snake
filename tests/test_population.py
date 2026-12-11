@@ -66,6 +66,11 @@ def test_two_matches_learn_independently_after_round(tmp_path,players):
     with pytest.raises(ValueError,match="every model"):
         update_round(models,{0:buffers[0]})
     assert all(m.num_timesteps==0 for m in models)
+    with pytest.raises(ValueError,match="every model"):
+        update_round(models,{i:buffers[0] for i in range(len(models))})
+    assert all(m.num_timesteps==0 for m in models)
+    with pytest.raises(ValueError,match="group"):
+        play_match(models,(0,0),1,learn=True)
     update_round(models,buffers)
     for m in models:
         assert m.num_timesteps>0 and m._n_updates>0

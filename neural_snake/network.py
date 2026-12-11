@@ -47,7 +47,13 @@ def frozen_opponent(model):
 
 
 def frozen_pool(paths):
-    return [frozen_opponent(PPO.load(path, device="cpu")) for path in paths]
+    pool = []
+    for path in paths:
+        model = PPO.load(path, device="cpu")
+        if model.observation_space.shape != (13,15,15) or getattr(model.action_space,"n",None) != 4:
+            raise ValueError(f"Incompatible opponent observation or action space: {path}")
+        pool.append(frozen_opponent(model))
+    return pool
 
 
 def parameters(model):

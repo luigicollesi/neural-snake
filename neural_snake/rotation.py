@@ -1,6 +1,7 @@
 """Fair rotation and consecutive-win stopping rule."""
 from pathlib import Path
 import hashlib
+import zipfile
 
 
 class Rotation:
@@ -27,6 +28,9 @@ class MatchGoal:
     def record(self, lineup, won):
         if self.reason:
             raise RuntimeError("Training goal already reached")
+        lineup = tuple(lineup)
+        if not lineup or len(set(lineup)) != len(lineup) or any(i not in range(self.count) for i in lineup):
+            raise ValueError("Invalid opponent lineup")
         self.matches += 1
         if won:
             self.streak += 1
@@ -52,8 +56,14 @@ def validate_pools(training, validation, slots):
             slug, url = external
             keys = {("slug",slug), ("url",url)}
         else:
-            with Path(path).open("rb") as stream:
-                keys = {("checkpoint",hashlib.file_digest(stream, "sha256").hexdigest())}
+            # Hash policy payload, not ZIP metadata or optimizer state.
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    with archive.open("policy.pth") as stream:
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            except (zipfile.BadZipFile, KeyError) as exc:
+                raise ValueError(f"Invalid PPO checkpoint: {path}") from exc
+            keys = {("policy",digest)}
         if seen & keys:
             raise ValueError(f"Duplicate opponent or overlapping pools: {path}")
         seen.update(keys)

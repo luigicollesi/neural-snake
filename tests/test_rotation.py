@@ -1,4 +1,5 @@
 from itertools import pairwise
+import zipfile
 import pytest
 from neural_snake.rotation import Rotation, MatchGoal, validate_pools, validation_lineups
 from neural_snake.env import SnakeEnv
@@ -47,6 +48,26 @@ def test_validation_coverage():
 def test_duplicate_pool(tmp_path):
     paths = [tmp_path/str(i) for i in range(3)]
     for p in paths:
-        p.write_bytes(b"same")
+        with zipfile.ZipFile(p,"w") as archive:
+            archive.writestr("policy.pth",b"same")
+            archive.writestr("data",p.name)
     with pytest.raises(ValueError):
         validate_pools(paths[:2], paths[2:], 1)
+
+
+@pytest.mark.parametrize("lineup",[(),(0,0),(4,),(-1,)])
+def test_invalid_lineup_cannot_qualify(lineup):
+    goal=MatchGoal(2)
+    with pytest.raises(ValueError,match="lineup"):
+        goal.record(lineup,True)
+    assert goal.matches==0 and not goal.covered
+
+
+def test_distinct_policy_payloads_are_allowed(tmp_path):
+    paths=[]
+    for i in range(3):
+        p=tmp_path/f"{i}.zip"
+        with zipfile.ZipFile(p,"w") as archive:
+            archive.writestr("policy.pth",str(i))
+        paths.append(p)
+    validate_pools(paths[:2],paths[2:],1)

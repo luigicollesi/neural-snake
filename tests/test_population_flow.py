@@ -59,7 +59,7 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
         assert state["phase"]=="completed"
         assert state["reason"]=="full_board_verified"
         assert calls["learn"]==12 and calls["update"]==6
-        assert calls["verify"]==7 and calls["validate"]==4
+        assert calls["verify"]==8 and calls["validate"]==4
     else:
         assert state["phase"]=="stopped"
         assert state["reason"]=="validation_incomplete"

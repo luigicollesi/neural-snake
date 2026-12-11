@@ -12,6 +12,8 @@ from .game import Game
 
 
 def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
+    if len(set(group)) != len(group) or any(i not in range(len(models)) for i in group):
+        raise ValueError("Invalid self-play group")
     game = Game(players=len(group), seed=seed, max_turns=max_turns)
     buffers = {}
     rewards_total = {i: 0.0 for i in group}
@@ -71,7 +73,9 @@ def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
 
 def update_round(models, buffers):
     """Update only after collecting every participant's on-policy experience."""
-    if set(buffers) != set(range(len(models))) or any(not b.full for b in buffers.values()):
+    if (set(buffers) != set(range(len(models)))
+            or len({id(b) for b in buffers.values()}) != len(models)
+            or any(not b.full or b.buffer_size < 1 for b in buffers.values())):
         raise ValueError("A round requires one complete trajectory for every model")
     for i,buffer in buffers.items():
         model = models[i]
