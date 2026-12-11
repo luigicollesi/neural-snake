@@ -191,7 +191,7 @@ def prune_population(models,state,output,publish,stop,seed,observer_factory=None
                         if stream.tell()==0:
                             writer.writerow(["attempt","old","new","channels","features","tested","lower_bound","accepted","reason"])
                         writer.writerow([progress["attempt"],old,new,str(channels),features,report["tested"],
-                                         report.get("lower_bound",""),report["accepted"],report.get("reason","audit")])
+                                         report.get("lower_bound",""),report["accepted"],report.get("reason","audit" if report.get("faster",True) else "latency")])
                     if report["accepted"]:
                         if hasattr(models[i],"_logger"):
                             candidate.set_logger(models[i].logger)
@@ -248,6 +248,7 @@ def prune_population(models,state,output,publish,stop,seed,observer_factory=None
         if hasattr(models[i],"_logger"):
             restored.set_logger(models[i].logger)
         detach(models[i])
+        detach(restored)
         models[i]=restored
         channels,features=dimensions(restored)
         agent.update(channels=channels,features=features,parameters=parameters(restored),

@@ -184,6 +184,9 @@ def run_population(args,services,environments):
         finish("qualification_incomplete")
         return
 
+    # Qualification environments are already released; also drop ExitStack
+    # callbacks retaining the original model objects before structural pruning.
+    environments.close()
     training.clear()
     services.close()
     state["active_agent"] = None
