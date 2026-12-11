@@ -12,7 +12,8 @@ from stable_baselines3.common.callbacks import BaseCallback
 
 from .checkpoint import atomic_save
 from .compare import paired_bound, benchmark
-from .env import SnakeEnv
+from .env import SnakeEnv, observe
+from .importance import activation_importance
 from .network import parameters
 from .resize import dimensions, resize
 from .self_play import play_match
@@ -21,6 +22,37 @@ from .tournament import schedule
 AUDIT_GAMES=800
 MARGIN=.005
 FINE_TUNE_STEPS=2048
+
+
+CALIBRATION_GAMES=4
+CALIBRATION_STATES=128
+
+
+def calibration(models,index,groups,rng,stop):
+    """Reservoir sample from complete frozen matches, independent of audit seeds."""
+    samples=[]
+    seen=0
+    for lineup in rng.sample(groups,min(CALIBRATION_GAMES,len(groups))):
+        if stop.exists():
+            return None
+        group=rng.sample(lineup,len(lineup))
+        seat=group.index(index)
+        def frame(game):
+            nonlocal seen
+            if game.finished or not game.snakes[seat].alive:
+                return
+            seen+=1
+            slot=seen-1 if seen<=CALIBRATION_STATES else rng.randrange(seen)
+            if slot<CALIBRATION_STATES:
+                obs=observe(game,seat)
+                if slot==len(samples):
+                    samples.append(obs)
+                else:
+                    samples[slot]=obs
+        integral(models,group,rng.randrange(2**63),frame)
+    if not samples:
+        raise RuntimeError("No live calibration observations")
+    return np.stack(samples)
 
 
 def targets(model):
@@ -229,13 +261,24 @@ def _prune_population(models,state,output,publish,stop,seed,observer_factory=Non
         progress.update(stage="search",attempt=0,tested=0,games=0)
         publish()
         while not stop.exists():
+            proposals=list(targets(models[i]))
+            if not proposals:
+                break
+            progress.update(stage="calibration",tested=0,games=0)
+            publish()
+            samples=calibration(models,i,groups,rng,stop)
+            if samples is None:
+                return False
+            importance,diagnostics=activation_importance(models[i],samples)
+            agent["prune_calibration"]=diagnostics
+            del samples
             accepted=False
-            for channels,features in targets(models[i]):
+            for channels,features in proposals:
                 if stop.exists():
                     return False
                 progress.update(stage="screen",attempt=progress["attempt"]+1,tested=0,games=0)
                 publish()
-                candidate=resize(models[i],channels,features,"prune",rng.randrange(2**31))
+                candidate=resize(models[i],channels,features,"prune",rng.randrange(2**31),importance=importance)
                 try:
                     passed=screen(models,candidate,i,groups,rng,stop)
                     if not passed and not stop.exists():

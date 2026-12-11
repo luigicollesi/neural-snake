@@ -22,7 +22,7 @@ def dimensions(model):
     return [layer.out_channels for layer in convs(extractor)], extractor.features_dim
 
 
-def select(layer, count, mode, rng):
+def select(layer, count, mode, rng, importance=None):
     old = layer.weight.shape[0]
     if mode == "grow":
         if count < old:
@@ -30,8 +30,10 @@ def select(layer, count, mode, rng):
         return torch.cat((torch.arange(old), torch.randint(old, (count-old,), generator=rng)))
     if not 1 <= count <= old:
         raise ValueError("Pruning cannot increase widths")
-    scores = layer.weight.detach().flatten(1).square().sum(1)
-    return torch.topk(scores, count).indices.sort().values
+    scores = layer.weight.detach().flatten(1).square().sum(1) if importance is None else importance
+    if scores.shape!=(old,) or not torch.isfinite(scores).all():
+        raise ValueError("Invalid pruning importance")
+    return torch.argsort(scores,descending=True,stable=True)[:count].sort().values
 
 
 def mapped_inputs(weight, indices, mode, noise_rng=None):
@@ -54,12 +56,14 @@ def copy_layer(old, new, incoming, outgoing, mode, noise_rng=None):
     new.bias.copy_(old.bias.index_select(0, outgoing))
 
 
-def resize(source, channels, features, mode, seed=42, symmetry_break=False):
+def resize(source, channels, features, mode, seed=42, symmetry_break=False, importance=None):
     """Return a new model; the source checkpoint and optimizer are untouched."""
     if mode not in ("grow", "prune") or not channels or min(channels) < 1 or features < 1:
         raise ValueError("Invalid resize specification")
     old_channels, old_features = dimensions(source)
     depth = len(old_channels)
+    if importance is not None and (mode!="prune" or len(importance)!=depth+1):
+        raise ValueError("Importance requires one score vector per prunable layer")
     if mode == "prune" and len(channels) != depth:
         raise ValueError("Pruning keeps convolutional depth")
     if mode == "grow" and (len(channels) < depth or
@@ -88,7 +92,7 @@ def resize(source, channels, features, mode, seed=42, symmetry_break=False):
     incoming = torch.arange(source.observation_space.shape[0])
     with torch.no_grad():
         for i, (a, b) in enumerate(zip(convs(old), convs(new))):
-            outgoing = select(a, channels[i], mode, rng)
+            outgoing = select(a, channels[i], mode, rng, None if importance is None else importance[i])
             copy_layer(a, b, incoming, outgoing, mode, noise_rng)
             incoming = outgoing
         # ReLU outputs are nonnegative, so a Dirac convolution is an identity.
@@ -97,7 +101,7 @@ def resize(source, channels, features, mode, seed=42, symmetry_break=False):
             layer.bias.zero_()
         area = source.observation_space.shape[1] * source.observation_space.shape[2]
         flat = (incoming[:, None] * area + torch.arange(area)).flatten()
-        outgoing = select(old.projection[0], features, mode, rng)
+        outgoing = select(old.projection[0], features, mode, rng, None if importance is None else importance[-1])
         copy_layer(old.projection[0], new.projection[0], flat, outgoing, mode, noise_rng)
         for a, b in ((source.policy.action_net, model.policy.action_net),
                      (source.policy.value_net, model.policy.value_net)):
@@ -108,7 +112,7 @@ def resize(source, channels, features, mode, seed=42, symmetry_break=False):
 
 
 @torch.no_grad()
-def output_errors(source, candidate, seed=42):
+def output_errors(source, candidate, seed=42, observations=None):
     env = SnakeEnv()
     try:
         real = np.stack([env.reset(seed=seed+i)[0] for i in range(32)])
@@ -117,10 +121,21 @@ def output_errors(source, candidate, seed=42):
     x = torch.cat((torch.from_numpy(real),
                    torch.rand(32, *source.observation_space.shape,
                               generator=torch.Generator().manual_seed(seed))))
+    if observations is not None:
+        from .importance import sample_observations
+        x=torch.cat((x,torch.from_numpy(sample_observations(observations))))
     a, b = source.policy, candidate.policy
-    fa, fb = a.features_extractor(x), b.features_extractor(x)
-    return {"logits_max_abs": (a.action_net(fa)-b.action_net(fb)).abs().max().item(),
-            "values_max_abs": (a.value_net(fa)-b.value_net(fb)).abs().max().item()}
+    errors={"logits_max_abs":0.0,"values_max_abs":0.0}
+    for part in x.split(16):
+        fa, fb = a.features_extractor(part), b.features_extractor(part)
+        for key,delta in (("logits_max_abs",a.action_net(fa)-b.action_net(fb)),
+                          ("values_max_abs",a.value_net(fa)-b.value_net(fb))):
+            value=delta.abs().max().item()
+            if not np.isfinite(value):
+                errors[key]=float("inf")
+            else:
+                errors[key]=max(errors[key],value)
+    return errors
 
 
 def main():

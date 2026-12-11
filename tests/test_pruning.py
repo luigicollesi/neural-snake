@@ -45,8 +45,10 @@ def test_sequential_pruning_and_rollback(tmp_path,monkeypatch,rollback):
     monkeypatch.setattr(pruning,"parameters",lambda m:m.width)
     monkeypatch.setattr(pruning,"dimensions",lambda m:([m.width],1))
     monkeypatch.setattr(pruning,"targets",lambda m:[([1],1)] if m.width>1 else [])
-    monkeypatch.setattr(pruning,"resize",lambda m,*a:SimpleNamespace(width=1,num_timesteps=0,tag=m.tag))
+    monkeypatch.setattr(pruning,"resize",lambda m,*a,**k:SimpleNamespace(width=1,num_timesteps=0,tag=m.tag))
     monkeypatch.setattr(pruning,"detach",lambda m:None)
+    monkeypatch.setattr(pruning,"calibration",lambda *a:object())
+    monkeypatch.setattr(pruning,"activation_importance",lambda *a:([1],{"samples":1}))
     monkeypatch.setattr(pruning,"atomic_save",lambda m,p:p.write_text(str(m.width)))
     monkeypatch.setattr(pruning,"benchmark",lambda m:dict(p50_ms=m.width))
     seen=[]
