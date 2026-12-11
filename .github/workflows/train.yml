@@ -10,6 +10,18 @@ on:
         description: Random seed
         type: number
         default: 42
+      channels:
+        description: Convolution widths (new models only)
+        type: string
+        default: '16 16'
+      features:
+        description: Dense width (new models only)
+        type: number
+        default: 32
+      opponent_run_ids:
+        description: Optional space-separated historical training run IDs
+        type: string
+        default: ''
       resume_run_id:
         description: Previous training run ID (optional)
         type: string
@@ -50,12 +62,32 @@ jobs:
           SEED: ${{ inputs.seed }}
           RESUME_ID: ${{ inputs.resume_run_id }}
           FROZEN: ${{ inputs.frozen_opponent }}
+          WIDTHS: ${{ inputs.channels }}
+          FEATURES: ${{ inputs.features }}
+          OPPONENT_IDS: ${{ inputs.opponent_run_ids }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$STEPS" =~ ^[0-9]+$ && "$SEED" =~ ^[0-9]+$ ]]
           (( STEPS >= 1024 && STEPS <= 1000000 && SEED <= 2147483647 ))
           args=(--steps "$STEPS" --seed "$SEED" --output runs/training)
+          [[ "$WIDTHS" =~ ^[1-9][0-9]*(\ [1-9][0-9]*)*$ && "$FEATURES" =~ ^[1-9][0-9]*$ ]]
+          read -ra widths <<< "$WIDTHS"
+          (( ${#widths[@]} <= 8 && FEATURES <= 512 ))
+          for width in "${widths[@]}"; do (( width <= 256 )); done
+          if [[ -z "$RESUME_ID" ]]; then
+            args+=(--channels "${widths[@]}" --features "$FEATURES")
+          fi
+          if [[ -n "$OPPONENT_IDS" ]]; then
+            [[ "$OPPONENT_IDS" =~ ^[1-9][0-9]*(\ [1-9][0-9]*)*$ ]]
+            read -ra ids <<< "$OPPONENT_IDS"
+            (( ${#ids[@]} <= 8 ))
+            for id in "${ids[@]}"; do
+              gh run download "$id" --name training --dir "resume/opponents/$id"
+              args+=(--opponent "resume/opponents/$id/model.zip")
+            done
+          fi
           if [[ -n "$RESUME_ID" ]]; then
             args+=(--resume resume/model.zip)
           fi
@@ -65,7 +97,12 @@ jobs:
           fi
           python -m neural_snake.train "${args[@]}"
       - name: Evaluate
-        run: python -m neural_snake.evaluate runs/training/model.zip --games 100 --output runs/training/metrics.json
+        run: |
+          python -m neural_snake.evaluate runs/training/model.zip --games 100 --output runs/training/metrics.json
+          if [[ -f resume/model.zip ]]; then
+            python -m neural_snake.compare resume/model.zip runs/training/model.zip --opponent resume/model.zip --games 100 --output runs/training/comparison.json
+          fi
+          python -m neural_snake.export runs/training/model.zip runs/training/actor.pt
       - name: Record dependencies
         if: always()
         run: |

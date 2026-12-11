@@ -13,7 +13,7 @@ Board 15×15; four length-three snakes start at shuffled corners with random inw
 5. Remove entire neurons/channels and physically resize dependent tensors; fine-tune with only original rewards. Preserve immutable champion. Validate non-inferiority on held-out competition with confidence intervals and measure parameter count, batch-one CPU latency and memory.
 6. Export actor-only policy and measure again. Do not claim global minimality or zero loss from finite tests.
 
-Version 0.2 provides explicit growth/pruning commands, a local frozen-opponent pool, paired comparison and actor-only export. Automatic plateau detection, league management and iterative architecture search remain future work. Random opponents can die quickly: their win rate is not evidence of sophisticated strategy. A finite evaluation budget cannot guarantee equivalent performance. The observation deliberately contains only game-state information, without engineered strategy features.
+Version 0.2 provides explicit growth/pruning commands, a frozen-opponent pool accessible from CLI and Actions, paired comparison and actor-only export. Automatic plateau detection, league management and iterative architecture search remain future work. Random opponents can die quickly: their win rate is not evidence of sophisticated strategy. A finite evaluation budget cannot guarantee equivalent performance. The observation deliberately contains only game-state information, without engineered strategy features.
 
 Training on Actions is bounded and manual; use self-hosted runners for sustained compute. No automatic infinite resubmission.
 

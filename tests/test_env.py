@@ -28,3 +28,17 @@ def test_timeout_is_truncation():
     env.game.food = set()
     _, reward, terminated, truncated, info = env.step(0)
     assert reward == 0 and not terminated and truncated and info["draw"]
+
+
+def test_frozen_pool_is_fixed_per_episode():
+    left = lambda obs: 2
+    right = lambda obs: 3
+    env = SnakeEnv(opponent_pool=[left, right])
+    env.reset(seed=17)
+    selected = list(env.episode_opponents)
+    assert len(selected) == 3
+    assert all(p in (left, right) for p in selected)
+    env.step(0)
+    assert env.episode_opponents == selected
+    env.reset(seed=17)
+    assert env.episode_opponents == selected

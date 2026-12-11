@@ -26,6 +26,10 @@ on:
         description: Evaluation games per opponent (100 to 10000)
         type: number
         default: 1000
+      evaluation_seed:
+        description: Starting evaluation seed; reserve new seeds for final tests
+        type: number
+        default: 200000
       champion_run_id:
         description: Optional original champion run ID
         type: string
@@ -68,12 +72,13 @@ jobs:
           FEATURES: ${{ inputs.features }}
           STEPS: ${{ inputs.fine_tune_steps }}
           GAMES: ${{ inputs.games }}
+          EVAL_SEED: ${{ inputs.evaluation_seed }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$MODE" == grow || "$MODE" == prune ]]
           [[ "$CHANNELS" =~ ^[1-9][0-9]*(\ [1-9][0-9]*)*$ ]]
-          [[ "$FEATURES" =~ ^[1-9][0-9]*$ && "$STEPS" =~ ^[0-9]+$ && "$GAMES" =~ ^[0-9]+$ ]]
+          [[ "$FEATURES" =~ ^[1-9][0-9]*$ && "$STEPS" =~ ^[0-9]+$ && "$GAMES" =~ ^[0-9]+$ && "$EVAL_SEED" =~ ^[0-9]+$ ]]
           (( FEATURES <= 512 && STEPS <= 1000000 && GAMES >= 100 && GAMES <= 10000 ))
           read -ra widths <<< "$CHANNELS"
           (( ${#widths[@]} <= 8 ))
@@ -88,7 +93,7 @@ jobs:
           fi
           reference=resume/model.zip
           if [[ -f champion/model.zip ]]; then reference=champion/model.zip; fi
-          python -m neural_snake.compare "$reference" runs/training/model.zip --opponent "$reference" --games "$GAMES" --output runs/training/comparison.json
+          python -m neural_snake.compare "$reference" runs/training/model.zip --opponent "$reference" --games "$GAMES" --seed "$EVAL_SEED" --output runs/training/comparison.json
           python -m neural_snake.export runs/training/model.zip runs/training/actor.pt
           python -m pip freeze > runs/training/requirements-resolved.txt
       - uses: actions/upload-artifact@v4

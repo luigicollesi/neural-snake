@@ -42,7 +42,7 @@ Growth checks logits and values; additional convolutions must have the same widt
 
 Use **Actions → Resize model** with a source run ID and target widths. Specify the original champion run ID across repeated pruning to prevent accumulated tolerated losses. The artifact contains a candidate, never an automatic promotion. Read comparison.json: acceptance requires win-rate non-inferiority, fewer actor parameters and faster median CPU inference. Reserve independent seeds and opponents for final confirmation. Small samples may be inconclusive.
 
-Repeat --opponent in the local training CLI to sample frozen historical checkpoints per episode. The current Train model workflow supports one previous checkpoint.
+Repeat --opponent in the local training CLI to sample frozen historical checkpoints per episode. The Train model workflow supports up to eight historical run IDs (plus the optional resumed checkpoint) and configurable CNN widths for new models. The Resize model workflow supports a configurable evaluation seed.
 
 ## Layout
 
