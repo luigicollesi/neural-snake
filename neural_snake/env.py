@@ -27,11 +27,13 @@ def observe(game, player):
 
 
 class SnakeEnv(gym.Env):
-    def __init__(self, opponent=None, size=15, max_turns=1000):
+    def __init__(self, opponent=None, size=15, max_turns=1000, opponent_pool=None):
         super().__init__()
         self.size = size
         self.max_turns = max_turns
         self.opponent = opponent
+        self.opponent_pool = list(opponent_pool or [])
+        self.episode_opponents = [opponent] * 3
         self.action_space = spaces.Discrete(4)
         self.observation_space = spaces.Box(0, 1, (13, size, size), dtype=np.float32)
         self.game = None
@@ -40,13 +42,17 @@ class SnakeEnv(gym.Env):
         super().reset(seed=seed)
         self.game = Game(size=self.size, max_turns=self.max_turns,
                          seed=int(self.np_random.integers(2**32)))
+        if self.opponent_pool:
+            self.episode_opponents = [self.opponent_pool[int(self.np_random.integers(len(self.opponent_pool)))]
+                                      for _ in range(3)]
         return observe(self.game, 0), {}
 
     def step(self, action):
         actions = [int(action)]
         for i in range(1, 4):
-            if self.opponent is not None and self.game.snakes[i].alive:
-                actions.append(int(self.opponent(observe(self.game, i))))
+            opponent = self.episode_opponents[i-1]
+            if opponent is not None and self.game.snakes[i].alive:
+                actions.append(int(opponent(observe(self.game, i))))
             else:
                 actions.append(int(self.np_random.integers(4)))
         reward = self.game.step(actions)[0]

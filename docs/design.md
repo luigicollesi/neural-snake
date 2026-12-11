@@ -13,6 +13,10 @@ Board 15×15; four length-three snakes start at shuffled corners with random inw
 5. Remove entire neurons/channels and physically resize dependent tensors; fine-tune with only original rewards. Preserve immutable champion. Validate non-inferiority on held-out competition with confidence intervals and measure parameter count, batch-one CPU latency and memory.
 6. Export actor-only policy and measure again. Do not claim global minimality or zero loss from finite tests.
 
-The first version provides a single learner and optional one frozen opponent, not a league, dynamic expansion or pruning. Random opponents can die quickly: their win rate is not evidence of sophisticated strategy. A finite evaluation budget cannot guarantee equivalent performance. The observation deliberately contains only game-state information, without engineered strategy features.
+Version 0.2 provides explicit growth/pruning commands, a local frozen-opponent pool, paired comparison and actor-only export. Automatic plateau detection, league management and iterative architecture search remain future work. Random opponents can die quickly: their win rate is not evidence of sophisticated strategy. A finite evaluation budget cannot guarantee equivalent performance. The observation deliberately contains only game-state information, without engineered strategy features.
 
 Training on Actions is bounded and manual; use self-hosted runners for sustained compute. No automatic infinite resubmission.
+
+## Resize contract
+
+Growth duplicates filters/features and divides outgoing weights by multiplicity. Appended equal-width identity convolutions preserve nonnegative ReLU outputs. Verify logits and critic values. Pruning ranks incoming weights by L2 norm and physically slices all dependent tensors. No masks remain. The optimizer is reset. The gate compares the candidate with an immutable champion using paired seeds and conservative exact binomial bounds on discordant outcomes with Bonferroni correction across matchups. It checks win rate and CPU median actor latency, not Elo or universal equivalence. Shared-runner timing is noisy; confirm on target hardware. Use separate held-out seeds and opponents for final confirmation.

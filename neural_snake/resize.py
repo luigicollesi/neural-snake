@@ -1,0 +1,147 @@
+"""Physical CNN growth (Net2Net) and structured pruning (L2 ranking)."""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from stable_baselines3 import PPO
+
+from .env import SnakeEnv
+from .network import SnakeCNN
+
+
+def convs(extractor):
+    return [layer for layer in extractor.conv if isinstance(layer, nn.Conv2d)]
+
+
+def dimensions(model):
+    extractor = model.policy.features_extractor
+    return [layer.out_channels for layer in convs(extractor)], extractor.features_dim
+
+
+def parameters(model):
+    return sum(p.numel() for p in model.policy.parameters())
+
+
+def select(layer, count, mode, rng):
+    old = layer.weight.shape[0]
+    if mode == "grow":
+        if count < old:
+            raise ValueError("Growth cannot shrink layers")
+        return torch.cat((torch.arange(old), torch.randint(old, (count-old,), generator=rng)))
+    if not 1 <= count <= old:
+        raise ValueError("Pruning cannot increase widths")
+    scores = layer.weight.detach().flatten(1).square().sum(1)
+    return torch.topk(scores, count).indices.sort().values
+
+
+def mapped_inputs(weight, indices, mode):
+    result = weight.index_select(1, indices)
+    if mode == "grow":
+        counts = torch.bincount(indices, minlength=weight.shape[1])
+        result = result / counts[indices].reshape(1, -1, *([1]*(weight.ndim-2)))
+    return result
+
+
+def copy_layer(old, new, incoming, outgoing, mode):
+    new.weight.copy_(mapped_inputs(old.weight, incoming, mode).index_select(0, outgoing))
+    new.bias.copy_(old.bias.index_select(0, outgoing))
+
+
+def resize(source, channels, features, mode, seed=42):
+    """Return a new model; the source checkpoint and optimizer are untouched."""
+    if mode not in ("grow", "prune") or not channels or min(channels) < 1 or features < 1:
+        raise ValueError("Invalid resize specification")
+    old_channels, old_features = dimensions(source)
+    depth = len(old_channels)
+    if mode == "prune" and len(channels) != depth:
+        raise ValueError("Pruning keeps convolutional depth")
+    if mode == "grow" and (len(channels) < depth or
+                          any(c != channels[depth-1] for c in channels[depth:])):
+        raise ValueError("Append identity layers of the preceding layer's new width")
+    if list(channels) == old_channels and features == old_features:
+        raise ValueError("Architecture is unchanged")
+    if (not isinstance(source.policy.features_extractor, SnakeCNN)
+            or not source.policy.share_features_extractor
+            or source.policy.net_arch != dict(pi=[], vf=[])
+            or tuple(source.observation_space.shape) != (13, 15, 15)):
+        raise ValueError("Expected the project's shared CNN with direct actor/critic heads")
+    # A changed shape requires a new optimizer; retain the training configuration.
+    model = PPO("CnnPolicy", SnakeEnv(), device="cpu", seed=seed,
+                n_steps=source.n_steps, batch_size=source.batch_size,
+                n_epochs=source.n_epochs, gamma=source.gamma,
+                gae_lambda=source.gae_lambda, learning_rate=source.learning_rate,
+                ent_coef=source.ent_coef, clip_range=source.clip_range,
+                vf_coef=source.vf_coef, max_grad_norm=source.max_grad_norm,
+                policy_kwargs=dict(features_extractor_class=SnakeCNN,
+                    features_extractor_kwargs=dict(channels=tuple(channels), features_dim=features),
+                    normalize_images=False, net_arch=dict(pi=[], vf=[])))
+    old, new = source.policy.features_extractor, model.policy.features_extractor
+    rng = torch.Generator().manual_seed(seed)
+    incoming = torch.arange(source.observation_space.shape[0])
+    with torch.no_grad():
+        for i, (a, b) in enumerate(zip(convs(old), convs(new))):
+            outgoing = select(a, channels[i], mode, rng)
+            copy_layer(a, b, incoming, outgoing, mode)
+            incoming = outgoing
+        # ReLU outputs are nonnegative, so a Dirac convolution is an identity.
+        for layer in convs(new)[depth:]:
+            nn.init.dirac_(layer.weight)
+            layer.bias.zero_()
+        area = source.observation_space.shape[1] * source.observation_space.shape[2]
+        flat = (incoming[:, None] * area + torch.arange(area)).flatten()
+        outgoing = select(old.projection[0], features, mode, rng)
+        copy_layer(old.projection[0], new.projection[0], flat, outgoing, mode)
+        for a, b in ((source.policy.action_net, model.policy.action_net),
+                     (source.policy.value_net, model.policy.value_net)):
+            b.weight.copy_(mapped_inputs(a.weight, outgoing, mode))
+            b.bias.copy_(a.bias)
+    model.num_timesteps = source.num_timesteps
+    return model
+
+
+@torch.no_grad()
+def output_errors(source, candidate, seed=42):
+    env = SnakeEnv()
+    real = np.stack([env.reset(seed=seed+i)[0] for i in range(32)])
+    x = torch.cat((torch.from_numpy(real),
+                   torch.rand(32, *source.observation_space.shape,
+                              generator=torch.Generator().manual_seed(seed))))
+    a, b = source.policy, candidate.policy
+    fa, fb = a.features_extractor(x), b.features_extractor(x)
+    return {"logits_max_abs": (a.action_net(fa)-b.action_net(fb)).abs().max().item(),
+            "values_max_abs": (a.value_net(fa)-b.value_net(fb)).abs().max().item()}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("mode", choices=["grow", "prune"])
+    p.add_argument("source", type=Path)
+    p.add_argument("--channels", type=int, nargs="+", required=True)
+    p.add_argument("--features", type=int, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--seed", type=int, default=42)
+    args = p.parse_args()
+    torch.set_num_threads(2)
+    source = PPO.load(args.source, device="cpu")
+    candidate = resize(source, args.channels, args.features, args.mode, args.seed)
+    errors = output_errors(source, candidate, args.seed)
+    if args.mode == "grow" and (not all(np.isfinite(v) for v in errors.values())
+                                or max(errors.values()) > 1e-4):
+        raise RuntimeError(f"Growth failed equivalence test: {errors}")
+    if args.mode == "prune" and parameters(candidate) >= parameters(source):
+        raise RuntimeError("Pruning did not reduce parameters")
+    args.output.mkdir(parents=True, exist_ok=True)
+    candidate.save(args.output / "model")
+    report = dict(mode=args.mode, source=str(args.source), source_arch=dimensions(source),
+                  candidate_arch=dimensions(candidate), source_parameters=parameters(source),
+                  candidate_parameters=parameters(candidate), errors=errors,
+                  inherited_steps=source.num_timesteps, optimizer_reset=True)
+    (args.output / "resize.json").write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -19,3 +19,7 @@ jobs:
       - run: python -m pytest -q
       - run: python -m neural_snake.train --steps 256 --envs 1 --output runs/smoke
       - run: python -m neural_snake.evaluate runs/smoke/model.zip --games 5
+      - run: python -m neural_snake.resize grow runs/smoke/model.zip --channels 20 20 20 --features 40 --output runs/grown
+      - run: python -m neural_snake.resize prune runs/grown/model.zip --channels 12 12 12 --features 24 --output runs/pruned
+      - run: python -m neural_snake.compare runs/smoke/model.zip runs/pruned/model.zip --games 5 --output runs/comparison.json
+      - run: python -m neural_snake.export runs/pruned/model.zip runs/actor.pt

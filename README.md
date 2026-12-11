@@ -20,7 +20,7 @@ On Windows activate with `.venv\Scripts\activate`. The game engine itself uses o
 * Death = -10, fruit = +0.1, win = +10. All other events = 0. Rewards add if events coincide.
 * The observation contains raw ordered body segments, health and fruit positions, not computed strategies.
 * A small configurable convolutional actor-critic is trained with PPO. Random opponents are a deliberately weak baseline; a frozen checkpoint can replace them.
-* Architecture growth and physical neuron/filter removal are planned, not implemented yet.
+* Net2Net-style widening, identity-layer insertion, structural pruning, paired evaluation and actor-only export are implemented.
 
 See [rules and roadmap](docs/design.md).
 
@@ -30,6 +30,20 @@ Open **Actions → Train model → Run workflow**. Choose a bounded number of st
 
 Resume restores policy and optimizer through SB3, but starts fresh games and RNG streams; it is not bitwise continuation. Keep important checkpoints outside expiring Actions artifacts. CI runs tests and a short smoke training, not a full experiment. No scheduled or indefinite jobs.
 
+## Resize a trained model
+
+    python -m neural_snake.resize grow runs/first/model.zip --channels 24 24 24 --features 48 --output runs/wider
+    python -m neural_snake.resize prune runs/wider/model.zip --channels 16 16 16 --features 32 --output runs/smaller
+    python -m neural_snake.train --resume runs/smaller/model.zip --opponent runs/first/model.zip --steps 16384 --output runs/tuned
+    python -m neural_snake.compare runs/first/model.zip runs/tuned/model.zip --opponent runs/first/model.zip --games 10000 --output runs/comparison.json
+    python -m neural_snake.export runs/tuned/model.zip runs/actor.pt
+
+Growth checks logits and values; additional convolutions must have the same width as the preceding layer. Pruning physically removes filters/features by L2 magnitude and preserves depth. Both reset the optimizer and retain inherited steps. Fine-tuning uses only the original rewards.
+
+Use **Actions → Resize model** with a source run ID and target widths. Specify the original champion run ID across repeated pruning to prevent accumulated tolerated losses. The artifact contains a candidate, never an automatic promotion. Read comparison.json: acceptance requires win-rate non-inferiority, fewer actor parameters and faster median CPU inference. Reserve independent seeds and opponents for final confirmation. Small samples may be inconclusive.
+
+Repeat --opponent in the local training CLI to sample frozen historical checkpoints per episode. The current Train model workflow supports one previous checkpoint.
+
 ## Layout
 
     neural_snake/
@@ -38,6 +52,9 @@ Resume restores policy and optimizer through SB3, but starts fresh games and RNG
       network.py    # configurable CNN
       train.py      # PPO training and checkpointing
       evaluate.py   # reproducible baseline evaluation
+      resize.py     # growth and pruning
+      compare.py    # paired evaluation and CPU benchmark
+      export.py     # actor-only export
     tests/          # rule and environment tests
     docs/design.md  # explicit contracts and future experiments
 

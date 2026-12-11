@@ -21,7 +21,7 @@ def main():
     p.add_argument("--envs", type=int, default=4)
     p.add_argument("--output", type=Path, default=Path("runs/first"))
     p.add_argument("--resume", type=Path)
-    p.add_argument("--opponent", type=Path)
+    p.add_argument("--opponent", type=Path, action="append", default=[])
     p.add_argument("--channels", type=int, nargs="+", default=[16, 16])
     p.add_argument("--features", type=int, default=32)
     args = p.parse_args()
@@ -29,12 +29,10 @@ def main():
         p.error("steps, envs and architecture sizes must be positive")
     torch.set_num_threads(2)
     args.output.mkdir(parents=True, exist_ok=True)
-    frozen = PPO.load(args.opponent, device="cpu") if args.opponent else None
-
-    def opponent(obs):
-        return frozen.predict(obs, deterministic=False)[0]
-
-    env = make_vec_env(lambda: SnakeEnv(opponent=opponent if frozen else None),
+    frozen = [PPO.load(path, device="cpu") for path in args.opponent]
+    pool = [lambda obs, policy=policy: policy.predict(obs, deterministic=False)[0]
+            for policy in frozen]
+    env = make_vec_env(lambda: SnakeEnv(opponent_pool=pool),
                        n_envs=args.envs, seed=args.seed)
     if args.resume:
         model = PPO.load(args.resume, env=env, device="cpu", seed=args.seed)
@@ -56,7 +54,7 @@ def main():
     manifest = {"steps": model.num_timesteps, "requested_additional_steps": args.steps,
                 "seed": args.seed, "envs": args.envs,
                 "resumed_from": str(args.resume) if args.resume else None,
-                "opponent": str(args.opponent) if args.opponent else "random",
+                "opponents": [str(path) for path in args.opponent] or ["random"],
                 "policy_parameters": sum(p.numel() for p in model.policy.parameters()),
                 "architecture": model.policy.features_extractor_kwargs,
                 "python": platform.python_version(), "torch": str(torch.__version__),
