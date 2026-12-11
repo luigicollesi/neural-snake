@@ -133,6 +133,8 @@ def run_population(args,services,environments):
     services.close()
     state["active_agent"] = None
     state["phase"] = "self_play"
+    state["arenas"] = [None,None]
+    publish()
     history = output/"self_play.csv"
     frame_stamp = [float("-inf"),float("-inf")]
     def frame(arena,group,game):
@@ -221,6 +223,7 @@ def run_population(args,services,environments):
         if not verified:
             continue
         state["phase"]="validation"
+        state["arenas"]=[None,None]
         publish()
         heldout=load_opponents(services.resolve(args.validation))
         reports={}

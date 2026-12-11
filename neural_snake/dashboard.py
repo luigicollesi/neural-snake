@@ -192,7 +192,7 @@ class Dashboard:
         right=ttk.Frame(content)
         right.grid(row=0,column=1,sticky="nsew")
         ttk.Label(right,text="POPULAÇÃO",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(0,5))
-        self.table=ttk.Treeview(right,columns=("model","coverage","wins","draws","validation"),show="headings",height=8,selectmode="none")
+        self.table=ttk.Treeview(right,columns=("model","coverage","wins","draws","validation"),show="headings",height=4,selectmode="none")
         for key,label,width in (("model","Rede",48),("coverage","Qualificação",110),("wins","Vitórias",70),("draws","Integrais",70),("validation","Validação",75)):
             self.table.heading(key,text=label)
             self.table.column(key,width=width,minwidth=42,anchor="center",stretch=True)
@@ -230,6 +230,7 @@ class Dashboard:
             return
         window = tk.Toplevel(self.root)
         window.title("Biblioteca de adversários")
+        window.configure(bg=BG)
         window.transient(self.root)
         window.grab_set()
         ttk.Label(window, text="auto inicia o algoritmo automaticamente. URL local usa um servidor existente. Vazio = inativo.").grid(row=0,column=0,columnspan=4,padx=10,pady=10,sticky="w")
@@ -290,6 +291,7 @@ class Dashboard:
         from .checkpoint import export_checkpoint, export_population, population_checkpoint
         window = tk.Toplevel(self.root)
         window.title("Exportar população")
+        window.configure(bg=BG)
         window.transient(self.root)
         window.grab_set()
         ttk.Label(window,text="Exporte a população completa ou uma rede individual.").pack(padx=12,pady=8)
@@ -392,6 +394,7 @@ class Dashboard:
             content=str(exc)
         window=tk.Toplevel(self.root)
         window.title("Log da sessão · últimas 64 KiB")
+        window.configure(bg=BG)
         window.geometry("850x480")
         box=tk.Text(window,bg=PANEL,fg=TEXT,wrap="word",font=("TkFixedFont",10))
         box.pack(fill="both",expand=True,padx=8,pady=8)
@@ -435,12 +438,16 @@ class Dashboard:
                     completed=self.population_data and self.population_data["phase"]=="completed"
                     if code!=0:
                         self.status.set(f"Falha na execução ({code}) — consulte Logs")
+                        self.detail.set("A execução terminou com erro. Os checkpoints válidos podem ser exportados.")
                     elif stopped:
                         self.status.set("Interrompido com segurança")
+                        self.detail.set("Modelos salvos até o último ponto seguro, quando disponíveis.")
                     elif completed:
                         self.status.set("Treinamento e validação concluídos")
+                        self.detail.set("A população atingiu a condição de convergência e concluiu a avaliação independente.")
                     else:
                         self.status.set("Execução encerrada — objetivo não confirmado")
+                        self.detail.set("Consulte os logs e exporte os checkpoints disponíveis.")
                     self.start_button.configure(state="normal")
                     self.stop_button.configure(state="disabled")
                     self.library_button.configure(state="normal")
@@ -486,6 +493,7 @@ class Dashboard:
         self.update_table(agents,data["opponent_count"])
 
     def update_table(self,agents,total):
+        self.table.configure(height=len(agents))
         names={a["name"] for a in agents}
         for item in self.table.get_children():
             if item not in names:
@@ -494,7 +502,7 @@ class Dashboard:
             n=a.get("self_matches",0)
             report=self.reports.get(a["name"],{})
             validation=report.get("win_rate")
-            coverage=f"{a['covered']}/{total}" if total else STATUS_NAMES.get(a["status"],a["status"])
+            coverage=("✓  "+f"{a['covered']}/{total}" if a["status"]=="qualified" else f"{a['covered']}/{total}") if total else STATUS_NAMES.get(a["status"],a["status"])
             vals=(a["name"],coverage,f"{a.get('wins',0)/n:.1%}" if n else "—",
                   f"{a.get('full_draws',0)/n:.1%}" if n else "—",
                   f"{validation:.1%}" if validation is not None else "—")
@@ -524,7 +532,8 @@ class Dashboard:
             ox=x0+(bw-cell*n)/2
             oy=y0+36+max(0,(bh-64-cell*n)/2)
             group=arena["group"]
-            canvas.create_text(x0+bw/2,y0+16,text=f"Arena {i+1}  •  {' × '.join(group)}",fill=TEXT,font=("TkDefaultFont",10,"bold"))
+            title=f"Arena {i+1}  •  {' × '.join(group)}"
+            canvas.create_text(x0+bw/2,y0+16,text=title,fill=TEXT,font=("TkDefaultFont",10,"bold"),width=max(1,bw-12))
             canvas.create_rectangle(ox,oy,ox+n*cell,oy+n*cell,fill=GRID,outline="")
             for k in range(1,n):
                 canvas.create_line(ox+k*cell,oy,ox+k*cell,oy+n*cell,fill=PANEL)
@@ -553,7 +562,8 @@ class Dashboard:
         left,right,top,bottom=43,w-14,18,h-22
         for level in (0,.5,1):
             y=bottom-level*(bottom-top)
-            c.create_line(left,y,right,y,fill=ACCENT if level==1 else GRID,dash=(3,3) if level==1 else ())
+            options={"dash":(3,3)} if level==1 else {}
+            c.create_line(left,y,right,y,fill=ACCENT if level==1 else GRID,**options)
             c.create_text(left-6,y,text=f"{level:.0%}",fill=MUTED,anchor="e")
         if not self.occupancy:
             c.create_text((left+right)/2,(top+bottom)/2,text="Self-Play ainda não iniciado",fill=MUTED)
