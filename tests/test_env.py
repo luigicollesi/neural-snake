@@ -27,7 +27,8 @@ def test_timeout_is_truncation():
                        Snake([(12, 3), (12, 4), (12, 5)])]
     env.game.food = set()
     _, reward, terminated, truncated, info = env.step(0)
-    assert reward == 0 and not terminated and truncated and info["draw"]
+    assert reward == 0.01 and not terminated and truncated and info["draw"]
+    assert info["reward_bonus"] == 0.01 and info["reward_loss"] == 0
 
 
 def test_frozen_pool_is_fixed_per_episode():
