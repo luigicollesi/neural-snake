@@ -48,11 +48,18 @@ def test_phase_progress_not_global_percentage():
 def test_dashboard_real_widgets(monkeypatch,tmp_path):
     from neural_snake import opponents
     monkeypatch.setattr(opponents,"config_path",lambda:tmp_path/"opponents.json")
+    monkeypatch.setattr(Path,"home",lambda:tmp_path)
     root=tk.Tk()
     app=dashboard.Dashboard(root)
     try:
         root.update_idletasks()
         assert len(app.table.get_children())==4
+        assert app.reward_config==dashboard.DEFAULT_REWARDS
+        app.edit_rewards()
+        root.update_idletasks()
+        dialogs=[w for w in root.winfo_children() if isinstance(w,tk.Toplevel)]
+        assert len(dialogs)==1 and dialogs[0].title()=="Configuração de recompensas"
+        dialogs[0].destroy()
         app.players.set("Battle Royale")
         app.refresh_idle()
         assert len(app.table.get_children())==8
@@ -145,3 +152,11 @@ def test_pruning_progress_is_not_compression_target():
     assert dashboard.phase_progress(data,{})[:2]==(5,5)
     agent=dict(prune_status="finished",prune_original_parameters=100,parameters=75)
     assert dashboard.member_progress(data,agent)=="−25% · pronta"
+
+
+def test_reward_profile_is_passed_to_worker(tmp_path):
+    profile=tmp_path/"rewards.json"
+    dashboard.RewardConfig(wall=-15).save(profile)
+    cmd=dashboard.population_command(tmp_path,2,["train1","train2"],["heldout"],42,profile)
+    assert cmd[cmd.index("--reward-config")+1]==str(profile)
+    assert dashboard.RewardConfig.load(profile).wall==-15

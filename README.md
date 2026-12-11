@@ -159,14 +159,21 @@ Consulte as [referências científicas](#referências-científicas) para a rela�
 
 O simulador é independente do PyTorch e implementa movimentos simultâneos em um tabuleiro de 15 × 15 (225 células). As cobras começam com comprimento 3 e saúde 100. Há até quatro frutas, repostas quando existe espaço disponível. A saúde diminui por turno e volta a 100 ao comer.
 
-| Evento | Recompensa individual |
+| Evento | Recompensa padrão |
 | --- | ---: |
-| Consumir fruta | +0,1 |
-| Morrer | −10 |
-| Ser a única sobrevivente | +10 |
-| Empate, sobrevivência por turno e demais eventos | 0 adicional |
+| Turno concluído vivo | +0,01 |
+| Consumir fruta | +0,10 |
+| Morte por inversão ou parede | −10 |
+| Morte por corpo próprio | −9,5 |
+| Morte por corpo adversário ou fome | −9 |
+| Morte em disputa de cabeças | −8,5 |
+| Vitória passiva | +10 |
+| Vitória direta | +12 (+10 base e +2 adicional) |
+| Empate comum ou integral | 0 de bônus terminal |
 
-As recompensas são aditivas: comer uma fruta e morrer no mesmo turno resulta em −9,9. A última sobrevivente vence. Colisões com paredes, corpos, pescoço e falta de saúde são resolvidas pelas regras do jogo. Em disputas cabeça a cabeça, o maior comprimento proposto vence quando é único; empates entre os maiores eliminam os envolvidos. A cauda liberada pode ser ocupada. Os corpos mortos deixam de participar do tabuleiro ativo.
+A janela **Recompensas** permite editar todos os valores, restaurar os padrões ou selecionar as recompensas originais. As preferências são salvas em `~/.neural-snake/rewards.json` e copiadas para a sessão antes do início do treinamento. O perfil é aplicado à qualificação, Self-Play, ajuste fino da poda e validação. Não pode ser alterado durante uma sessão ativa. Pela CLI populacional, use `--reward-config caminho.json`.
+
+As recompensas são aditivas. Uma fruta consumida no turno fatal ainda vale +0,10; o ganho por sobrevivência não é pago nesse turno. Quando há causas simultâneas de morte, aplica-se a penalização mais negativa. A vitória direta recebe o bônus adicional quando o sobrevivente é responsável por uma colisão com seu corpo ou uma disputa de cabeças perdida por um adversário no turno terminal. Não há bônus por eliminações não terminais. A última sobrevivente vence. Colisões com paredes, corpos, pescoço e falta de saúde são resolvidas pelas regras do jogo. Em disputas cabeça a cabeça, o maior comprimento proposto vence quando é único; empates entre os maiores eliminam os envolvidos. A cauda liberada pode ser ocupada. Os corpos mortos deixam de participar do tabuleiro ativo.
 
 O **empate integral** é um evento terminal distinto: todos os participantes originais continuam vivos e seus corpos ocupam as 225 células. A partida também pode terminar com todas as cobras mortas ou pelo limite técnico de 1.000 turnos. Esses empates comuns não certificam o objetivo coletivo.
 
@@ -182,7 +189,7 @@ Cada agente recebe um tensor float32 de dimensão 13 × 15 × 15. A própria cob
 
 O último canal representa as frutas. Os canais de participantes ausentes ou mortos são preenchidos com zeros. No duelo, a adversária utiliza os canais 3–5.
 
-O espaço de ações contém quatro direções absolutas: cima, baixo, esquerda e direita. A rede não recebe máscaras de ações, algoritmos de busca de caminhos, estratégias codificadas, exemplos humanos, rótulos de ações ideais ou recompensas adicionais de sobrevivência.
+O espaço de ações contém quatro direções absolutas: cima, baixo, esquerda e direita. A rede não recebe máscaras de ações, algoritmos de busca de caminhos, estratégias codificadas, exemplos humanos ou rótulos de ações ideais. As recompensas são calculadas apenas após a execução da ação.
 
 ## Arquitetura neural e PPO
 
@@ -264,7 +271,7 @@ Cada rodada possui duas partidas simuladas sequencialmente. A combinação de gr
 | 1x1 | 3 | 6 |
 | Battle Royale | 35 | 70 |
 
-Cada participante recebe as recompensas originais do jogo. As políticas ficam fixas durante a coleta de um lote. O PPO independente acumula trajetórias completas até atingir um dos critérios:
+Cada participante recebe as recompensas configuradas para a sessão. As políticas ficam fixas durante a coleta de um lote. O PPO independente acumula trajetórias completas até atingir um dos critérios:
 
 - 256 transições para **cada** rede;
 - 1.024 transições para **qualquer** rede (limiar flexível, pode ser ultrapassado ao concluir uma partida);
@@ -294,7 +301,7 @@ O crescimento orientado por tendência de recompensa procura conciliar capacidad
 
 ### Monitoramento por partida
 
-Para cada jogo concluído, calcula-se a bonificação B (frutas e vitórias), a penalização P (morte, como magnitude positiva) e o saldo R = B − P. Esses valores são métricas de diagnóstico; não alteram os sinais de recompensa entregues ao PPO.
+Para cada jogo concluído, calcula-se a bonificação B (sobrevivência, frutas e vitórias), a penalização P (morte, como magnitude positiva) e o saldo R = B − P. Esses valores são métricas de diagnóstico; não alteram os sinais de recompensa entregues ao PPO.
 
 Três janelas consecutivas de pelo menos 100 partidas, ajustadas ao período de rotação, são utilizadas para comparar as médias. A rede precisa ter recebido pelo menos 4.096 transições treinadas desde a inicialização da fase ou última expansão.
 
@@ -473,6 +480,7 @@ A interface utiliza um diretório privado temporário da sessão, normalmente ab
 | Arquivo | Conteúdo |
 | --- | --- |
 | model_A.zip … model_H.zip | Checkpoints PPO principais dos membros existentes |
+| rewards.json | Perfil de recompensas utilizado na sessão |
 | population.json | Fases, estado individual, configurações, tendências e auditoria coletiva |
 | self_play.csv | Resultados das partidas do Self-Play |
 | validation.json | Resultados agregados da avaliação reservada |
@@ -600,7 +608,7 @@ Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readt
 
 ## Limitações e próximos experimentos
 
-- A recompensa por vitória individual e o objetivo coletivo de preencher o tabuleiro não são perfeitamente alinhados. O treinamento pode não convergir e não tem prazo garantido.
+- O perfil de recompensas altera o objetivo otimizado; seus valores padrão são hipóteses experimentais, não ótimos comprovados. A recompensa por vitória individual e o objetivo coletivo de preencher o tabuleiro não são perfeitamente alinhados. O treinamento pode não convergir e não tem prazo garantido.
 - A expansão é acionada por heurísticas de tendência, sem demonstrar que mais parâmetros resolvem a estagnação. A utilidade de cada expansão deve ser testada contra arquiteturas fixas com orçamentos equivalentes.
 - A poda minimiza larguras localmente e preserva profundidade; não existe prova de tamanho mínimo global. O ajuste fino e as auditorias podem ser demorados. A métrica certificada é empate integral, não a preservação universal da força competitiva.
 - Os testes estatísticos têm confiança nominal por candidato. Resultados finitos não demonstram ausência absoluta de perdas. A seleção de múltiplos candidatos exige cuidado com multiplicidade e confirmação independente.

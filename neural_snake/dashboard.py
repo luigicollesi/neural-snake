@@ -11,6 +11,8 @@ import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from .rewards import RewardConfig, DEFAULT_REWARDS, LEGACY_REWARDS
+
 BG = "#0d141d"
 PANEL = "#172332"
 GRID = "#233345"
@@ -39,7 +41,7 @@ def read_json(path):
         return None
 
 
-def population_command(output, players, opponents, validation, seed):
+def population_command(output, players, opponents, validation, seed, reward_path=None):
     """The desktop always runs the natural population stopping conditions."""
     if players not in (2,4) or not 0<=seed<2**31-8:
         raise ValueError("Configuração inválida")
@@ -47,6 +49,8 @@ def population_command(output, players, opponents, validation, seed):
     validate_pools(opponents,validation,players-1)
     cmd=[sys.executable,"-u","-m","neural_snake.population","--players",str(players),
          "--matches","0","--seed",str(seed),"--output",str(output)]
+    if reward_path is not None:
+        cmd.extend(("--reward-config",str(reward_path)))
     for flag, refs in (("--opponent",opponents),("--validation",validation)):
         for ref in refs:
             cmd.extend((flag,str(ref)))
@@ -200,6 +204,14 @@ class Dashboard:
         self.display_names=list("ABCD")
         self.last_phase=None
         self.last_sizes=None
+        self.reward_config=DEFAULT_REWARDS
+        self.reward_path=Path.home()/'.neural-snake'/'rewards.json'
+        self.reward_load_error=None
+        if self.reward_path.exists():
+            try:
+                self.reward_config=RewardConfig.load(self.reward_path)
+            except (OSError,ValueError,TypeError) as exc:
+                self.reward_load_error=str(exc)
         from .opponents import load_catalogue, CATALOGUE
         try:
             self.catalogue=load_catalogue()
@@ -244,6 +256,8 @@ class Dashboard:
         self.mode_select.bind("<<ComboboxSelected>>",lambda event:self.refresh_idle())
         self.library_button=ttk.Button(controls,text="Adversários",command=self.edit_catalogue)
         self.library_button.pack(side="left",padx=8)
+        self.reward_button=ttk.Button(controls,text="Recompensas",command=self.edit_rewards)
+        self.reward_button.pack(side="left",padx=4)
         self.library_status=tk.StringVar()
         ttk.Label(controls,textvariable=self.library_status,foreground=MUTED).pack(side="left")
         ttk.Button(controls,text="Logs",command=self.show_log).pack(side="right")
@@ -340,6 +354,78 @@ class Dashboard:
         self.display_names=[chr(65+i) for i in range(count)]
         self.update_table([dict(name=name,status="pending",covered=0,self_matches=0) for name in self.display_names],0)
         self.last_sizes=None
+
+    def edit_rewards(self):
+        if self.process is not None:
+            return
+        window=tk.Toplevel(self.root)
+        window.title("Configuração de recompensas")
+        window.configure(bg=BG)
+        window.transient(self.root)
+        window.resizable(False,False)
+        window.grab_set()
+        panel=ttk.Frame(window,padding=14)
+        panel.pack(fill="both",expand=True)
+        ttk.Label(panel,text="Recompensas do treinamento",font=("TkDefaultFont",13,"bold")).grid(row=0,column=0,columnspan=3,sticky="w")
+        ttk.Label(panel,text="Aplicadas a todas as redes na próxima sessão.\nGanhos não negativos; penalizações de morte negativas.",justify="left").grid(row=1,column=0,columnspan=3,sticky="w",pady=(4,12))
+        fields=(
+            ("survival","Turno concluído vivo"),("fruit","Fruta consumida"),
+            ("win_base","Vitória (base)"),("win_direct_bonus","Bônus de vitória direta"),
+            ("reverse","Morte: inversão"),("wall","Morte: parede"),
+            ("self_body","Morte: corpo próprio"),("other_body","Morte: corpo adversário"),
+            ("head_to_head","Morte: disputa de cabeças"),("starvation","Morte: fome"),
+        )
+        variables={}
+        for row,(key,label) in enumerate(fields,2):
+            ttk.Label(panel,text=label).grid(row=row,column=0,sticky="w",pady=3)
+            variable=tk.StringVar(master=window,value=f"{getattr(self.reward_config,key):g}")
+            variables[key]=variable
+            ttk.Entry(panel,textvariable=variable,width=14).grid(row=row,column=1,sticky="ew",padx=(18,0))
+            ttk.Label(panel,text=f"Padrão: {getattr(DEFAULT_REWARDS,key):+g}").grid(row=row,column=2,sticky="w",padx=(12,0))
+        total=tk.StringVar(master=window)
+        warning=tk.StringVar(master=window,value=self.reward_load_error or "")
+        def preview(*_):
+            try:
+                profile=RewardConfig(**{key:float(var.get().strip().replace(",",".")) for key,var in variables.items()})
+                total.set(f"Vitória passiva: +{profile.win_base:g}   |   Direta: +{profile.win_base+profile.win_direct_bonus:g}")
+                # The current PPO uses gamma=.995. Warn, do not silently
+                # alter explicitly requested experimental configurations.
+                warning.set("Atenção: sobreviver pode valer mais que vencer." if profile.survival>=.005*profile.win_base else "")
+                return profile
+            except (ValueError,TypeError):
+                total.set("Preencha todos os campos com valores válidos.")
+                return None
+        for var in variables.values():
+            var.trace_add("write",preview)
+        ttk.Label(panel,textvariable=total).grid(row=12,column=0,columnspan=3,sticky="w",pady=(12,3))
+        ttk.Label(panel,textvariable=warning,wraplength=520).grid(row=13,column=0,columnspan=3,sticky="w")
+        ttk.Label(panel,text="Causas simultâneas: aplica-se a penalização mais negativa.\nO bônus direto só é pago na vitória; empates não recebem bônus terminal.",justify="left",wraplength=520).grid(row=14,column=0,columnspan=3,sticky="w",pady=8)
+        def fill(profile):
+            for key,var in variables.items():
+                var.set(f"{getattr(profile,key):g}")
+            preview()
+        def save():
+            profile=preview()
+            if profile is None:
+                messagebox.showerror("Valores inválidos","Verifique os sinais e utilize números finitos com magnitude de até 1000.",parent=window)
+                return
+            try:
+                profile.save(self.reward_path)
+            except OSError as exc:
+                messagebox.showerror("Falha ao salvar",str(exc),parent=window)
+                return
+            self.reward_config=profile
+            self.reward_load_error=None
+            window.destroy()
+        buttons=ttk.Frame(panel)
+        buttons.grid(row=15,column=0,columnspan=3,sticky="ew",pady=(8,0))
+        ttk.Button(buttons,text="Restaurar padrão",command=lambda:fill(DEFAULT_REWARDS)).pack(side="left")
+        ttk.Button(buttons,text="Recompensas originais",command=lambda:fill(LEGACY_REWARDS)).pack(side="left",padx=5)
+        ttk.Button(buttons,text="Salvar",command=save).pack(side="right")
+        ttk.Button(buttons,text="Cancelar",command=window.destroy).pack(side="right",padx=5)
+        preview()
+        if self.reward_load_error:
+            warning.set("Não foi possível ler o perfil salvo; os padrões estão disponíveis.")
 
     def edit_catalogue(self):
         from .opponents import save_catalogue
@@ -445,7 +531,9 @@ class Dashboard:
             validation=catalogue_refs(self.catalogue,"validation")+self.validation
             output=Path(tempfile.mkdtemp(prefix="run-",dir=self.workspace.name))
             players=2 if self.players.get()=="1x1" else 4
-            cmd=population_command(output,players,training,validation,secrets.randbelow(2**31-8))
+            reward_path=output/'rewards.json'
+            self.reward_config.save(reward_path)
+            cmd=population_command(output,players,training,validation,secrets.randbelow(2**31-8),reward_path)
             with (output/"train.log").open("w",encoding="utf-8") as stream:
                 proc=subprocess.Popen(cmd,stdout=stream,stderr=subprocess.STDOUT)
         except (OSError,ValueError) as exc:
@@ -487,6 +575,7 @@ class Dashboard:
         self.stop_button.configure(state="normal")
         self.export_button.configure(state="disabled")
         self.library_button.configure(state="disabled")
+        self.reward_button.configure(state="disabled")
         self.mode_select.configure(state="disabled")
 
     def stop(self):
@@ -608,6 +697,7 @@ class Dashboard:
                     self.start_button.configure(state="normal")
                     self.stop_button.configure(state="disabled")
                     self.library_button.configure(state="normal")
+                    self.reward_button.configure(state="normal")
                     self.mode_select.configure(state="readonly")
                     self.export_button.configure(state="normal" if self.has_checkpoint() else "disabled")
                     self.log.set("Exporte os modelos antes de fechar ou iniciar outra sessão.")
@@ -784,7 +874,7 @@ class Dashboard:
             if clip:
                 kind=clip["kind"]
                 reward=clip["reward"]
-                caption=f"{EVENT_NAMES[kind]}  {reward:+g}" if reward else "Empate integral"
+                caption="Empate integral" if kind=="full_board_draw" else f"{EVENT_NAMES[kind]}  {reward:+g}"
                 caption=caption.replace(".",",")
                 event_color=EVENT_COLORS[kind]
                 current=state["index"]
