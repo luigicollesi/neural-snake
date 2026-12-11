@@ -30,9 +30,15 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
     monkeypatch.setattr(population,"create_model",lambda *a:Model())
     monkeypatch.setattr(population,"atomic_save",lambda model,path:path.write_bytes(b"test"))
 
-    def qualify(model,monitor,goal,directory):
+    order=[]
+    def qualify(model,monitor,goal,directory,**kwargs):
+        assert kwargs["interleave"]
         calls["qualify"]+=1
-        if scenario=="unqualified" and calls["qualify"]==2:
+        name=directory.name
+        order.append(name)
+        yield None
+        order.append(name)
+        if scenario=="unqualified" and name=="B":
             return "match_limit"
         return "all_opponents_beaten"
 
@@ -54,7 +60,7 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
         calls["validate"]+=1
         return {"complete":scenario!="incomplete_validation"}
 
-    monkeypatch.setattr(population,"train_matches",qualify)
+    monkeypatch.setattr(population,"match_batches",qualify)
     monkeypatch.setattr(population,"play_match",play)
     monkeypatch.setattr(population,"update_round",update)
     monkeypatch.setattr(population,"validate",validate)
@@ -66,6 +72,7 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
     population.run(args)
     state=json.loads((tmp_path/"population.json").read_text())
     assert calls["qualify"]==4
+    assert order==list("ABCDABCD")
     preparation=[x["setup"]["done"] for x in observed if x["phase"]=="preparation" and x["setup"]]
     assert preparation==[0,0,1,1,2]
     initialized=[x["initialized"] for x in observed if x["phase"]=="initialization"]

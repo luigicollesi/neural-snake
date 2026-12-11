@@ -28,7 +28,7 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 EVENT_NAMES = {"death":"Morte","win":"Vitória","fruit":"Fruta","full_board_draw":"Integral"}
 EVENT_COLORS = {"death":"#ff777e","win":ACCENT,"fruit":"#f5c76b","full_board_draw":"#5ed6e4"}
 EVENT_ORDER = ("death","win","full_board_draw","fruit")
-STATUS_NAMES = {"pending":"Aguardando","training":"Treinando","qualified":"Qualificado",
+STATUS_NAMES = {"pending":"Aguardando","queued":"Em rotação","training":"Treinando","qualified":"Qualificado",
                 "manual_stop":"Interrompido","match_limit":"Não qualificado"}
 
 

@@ -68,3 +68,41 @@ def test_validation_closes_environment_on_error(tmp_path,monkeypatch):
     with pytest.raises(RuntimeError,match="validation failure"):
         validate(None,[object()],["heldout"],2,1,100,tmp_path)
     assert closed==[True]
+
+
+def test_interleaved_sessions_keep_independent_progress(tmp_path):
+    from neural_snake.match_train import match_batches
+    torch.set_num_threads(1)
+    models=[]; sessions=[]; goals=[]; monitors=[]
+    try:
+        for i in range(2):
+            directory=tmp_path/str(i)
+            directory.mkdir()
+            env=make_vec_env(lambda:SnakeEnv(players=2,max_turns=3,track_board=True,
+                             opponent_pool=[lambda obs:0,lambda obs:1],rotation=Rotation(2,1)),n_envs=1)
+            model=PPO("MlpPolicy",env,n_steps=8,batch_size=8,n_epochs=1,device="cpu",seed=7+i)
+            goal=MatchGoal(2,100)
+            monitor=Telemetry(directory,None,goal=goal,record_replay=False)
+            models.append(model); goals.append(goal); monitors.append(monitor)
+            sessions.append(match_batches(model,monitor,goal,directory,capacity=4,interleave=True))
+        for _ in range(2):
+            for i,session in enumerate(sessions):
+                old=models[i].num_timesteps
+                other=models[1-i].num_timesteps
+                try:
+                    next(session)
+                except StopIteration:
+                    # A qualified member is allowed to leave the rotation.
+                    assert goals[i].reason
+                    continue
+                assert models[i].num_timesteps>=old+4
+                assert bool(models[i]._last_episode_starts[0])
+                assert models[i].get_env().get_attr("started_opponents")[0]=={}
+                assert models[1-i].num_timesteps==other
+                assert monitors[i].episodes==goals[i].matches
+        assert all(m.num_timesteps>0 for m in models)
+    finally:
+        for session in sessions:
+            session.close()
+        for model in models:
+            model.get_env().close()

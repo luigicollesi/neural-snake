@@ -11,7 +11,7 @@ from stable_baselines3.common.env_util import make_vec_env
 
 from .checkpoint import atomic_save
 from .env import SnakeEnv
-from .match_train import train_matches, validate
+from .match_train import match_batches, validate
 from .network import create_model, ppo_metrics
 from .opponents import load_opponents, opponent_name, parse_external
 from .opponent_manager import OpponentManager, StartupCancelled
@@ -135,7 +135,7 @@ def run_population(args,services,environments):
     state["phase"]="initialization"
     publish()
     print(f"[Population] Initializing {count} independent models",flush=True)
-    # Independent initialization, qualification sequentially to limit memory/CPU.
+    # Independent initialization; qualification uses a single active game at a time.
     for i in range(count):
         env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=training,
                            rotation=Rotation(len(training),args.players-1),track_board=True),
@@ -157,33 +157,56 @@ def run_population(args,services,environments):
     del env
     state["phase"]="qualification"
     publish()
-    for i,model in enumerate(models):
+    # Persistent per-model sessions: never call _setup_learn again on a
+    # rotation. All unqualified learners get a turn in each pass.
+    sessions={}
+    with ExitStack() as batches:
+        for i,model in enumerate(models):
+            directory=output/agent_name(i)
+            directory.mkdir()
+            goal=MatchGoal(len(training),args.matches or None)
+            agent=state["agents"][i]
+            monitor=PopulationTelemetry(directory,goal,state,agent,publish,stop,
+                                        [opponent_name(p) for p in args.opponent],highlights)
+            session=match_batches(model,monitor,goal,directory,interleave=True)
+            batches.callback(session.close)
+            sessions[i]=session
+        del monitor,session
+        while sessions and not stop.exists():
+            for i in list(sessions):
+                if stop.exists():
+                    break
+                model=models[i]
+                agent=state["agents"][i]
+                state["active_agent"]=agent_name(i)
+                agent["status"]="training"
+                publish()
+                print(f"[Qualification] Training model {agent_name(i)}",flush=True)
+                try:
+                    next(sessions[i])
+                except StopIteration as end:
+                    reason=end.value
+                    sessions.pop(i)
+                    release_qualification(model)
+                    atomic_save(model,output/f"model_{agent_name(i)}.zip")
+                    agent["saved_steps"]=model.num_timesteps
+                    agent["status"]="qualified" if reason=="all_opponents_beaten" else reason
+                    print(f"[Qualification] {agent_name(i)}: {agent['status']} after {agent['matches']} matches",flush=True)
+                else:
+                    agent["status"]="queued"
+                highlights.publish()
+                state["active_agent"]=None
+                publish()
+            if stop.exists():
+                break
         if stop.exists():
-            finish("manual_stop")
-            return
-        directory = output/agent_name(i)
-        directory.mkdir()
-        goal = MatchGoal(len(training),args.matches or None)
-        agent = state["agents"][i]
-        state["active_agent"] = agent_name(i)
-        agent["status"] = "training"
-        publish()
-        print(f"[Qualification] Training model {agent_name(i)}",flush=True)
-        monitor = PopulationTelemetry(directory,goal,state,agent,publish,stop,
-                                      [opponent_name(p) for p in args.opponent],highlights)
-        # Never save an unfinished rollout on failure. Existing periodic checkpoints remain recoverable.
-        try:
-            reason = train_matches(model,monitor,goal,directory)
-        finally:
-            release_qualification(model)
-        highlights.publish(force=True)
-        del monitor
-        atomic_save(model,output/f"model_{agent_name(i)}.zip")
-        agent["saved_steps"]=model.num_timesteps
-        agent["status"] = "qualified" if reason=="all_opponents_beaten" else reason
-        publish()
-        print(f"[Qualification] {agent_name(i)}: {agent['status']} after {agent['matches']} matches",flush=True)
-        if reason=="manual_stop" or stop.exists():
+            # Every paused member has completed its last PPO update.
+            # Close callbacks before environments, then persist all members.
+            batches.close()
+            for i in sessions:
+                release_qualification(models[i])
+                state["agents"][i]["status"]="manual_stop"
+            save_models()
             finish("manual_stop")
             return
     if not all(a["status"]=="qualified" for a in state["agents"]):

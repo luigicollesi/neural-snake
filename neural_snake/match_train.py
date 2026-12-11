@@ -20,7 +20,7 @@ from .rotation import Rotation, MatchGoal, validate_pools, validation_lineups
 from .telemetry import Telemetry, StopAtBoundary, write_json
 
 
-def collect(model, env, callback, goal, capacity=256):
+def collect(model, env, callback, goal, capacity=256, finish_episode=False):
     """Collect up to capacity, stopping exactly at the final permitted match."""
     buffer = RolloutBuffer(capacity, model.observation_space, model.action_space,
                            device=model.device, gamma=model.gamma,
@@ -48,7 +48,7 @@ def collect(model, env, callback, goal, capacity=256):
             goal.record(infos[0]["lineup"], infos[0]["won"])
         callback.update_locals({"infos": infos})
         callback.on_step()
-        if goal.reason:
+        if goal.reason or (finish_episode and dones[0]):
             break
     used = capacity if buffer.full else buffer.pos
     for name in ("observations", "actions", "rewards", "returns",
@@ -61,7 +61,12 @@ def collect(model, env, callback, goal, capacity=256):
     model.rollout_buffer = buffer
 
 
-def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interval=8192):
+def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interval=8192, interleave=False):
+    """Yield only completed updates; interleave at an episode boundary.
+
+    Finish the current game before handing shared external services to a
+    different learner. Keep callbacks, environment and PPO state alive.
+    """
     env = model.get_env()
     checkpoint = UpdatedCheckpoint(output / "checkpoints", interval=checkpoint_interval,
                                    retain=3 if hasattr(monitor,"after_update") else None)
@@ -70,13 +75,14 @@ def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interva
     try:
         callback.on_training_start(locals(), globals())
         reason = None
+        finishing = False
         while not goal.reason:
             try:
                 callback.on_rollout_start()
             except StopAtBoundary:
                 reason = "manual_stop"
                 break
-            collect(model, env, callback, goal, capacity)
+            collect(model, env, callback, goal, capacity, finish_episode=finishing)
             # Neural Snake uses constant learning-rate and clip schedules.
             model._current_progress_remaining = 1.0
             model.train()
@@ -85,6 +91,14 @@ def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interva
             if after_update is not None and not goal.reason:
                 after_update(model)
             monitor.publish(force=True)
+            if interleave and not goal.reason:
+                if bool(model._last_episode_starts[0]):
+                    finishing = False
+                    # Calibration and optimizer have already consumed this batch.
+                    model.rollout_buffer = None
+                    yield None
+                else:
+                    finishing = True
         callback.on_training_end()
         return goal.reason or reason
     finally:
@@ -93,6 +107,17 @@ def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interva
         for item in (callback, checkpoint, monitor):
             item.locals = {}
             item.globals = {}
+
+
+def train_matches(model, monitor, goal, output, capacity=256, checkpoint_interval=8192):
+    batches=match_batches(model,monitor,goal,output,capacity,checkpoint_interval)
+    try:
+        next(batches)
+    except StopIteration as end:
+        return end.value
+    finally:
+        batches.close()
+    raise RuntimeError("Non-interleaved trainer unexpectedly yielded")
 
 
 def validation_report(results, total, paths):
