@@ -18,6 +18,7 @@ from .rotation import Rotation, MatchGoal, validate_pools
 from .self_play import play_match, update_round
 from .telemetry import Telemetry, snapshot, write_json
 from .tournament import schedule
+from .highlights import Highlights, MatchHighlights
 
 
 def agent_name(i):
@@ -63,6 +64,7 @@ def run_population(args,services,environments):
     stop = output/"stop.request"
     started = monotonic()
     models = []
+    highlights = Highlights(output,[agent_name(i) for i in range(count)])
     state = dict(phase="qualification", players=args.players, seed=args.seed,
                  agents=[dict(name=agent_name(i),status="pending",matches=0,covered=0,
                               wins=0,draws=0,deaths=0,full_draws=0,self_matches=0,reward=0.0,steps=0,saved_steps=0)
@@ -78,6 +80,7 @@ def run_population(args,services,environments):
             atomic_save(m,output/f"model_{agent_name(i)}.zip")
             state["agents"][i]["saved_steps"]=m.num_timesteps
     def finish(reason):
+        highlights.publish(force=True)
         state["active_agent"] = None
         state["reason"] = reason
         state["phase"] = "completed" if reason=="full_board_verified" else "stopped"
@@ -111,12 +114,13 @@ def run_population(args,services,environments):
         agent["status"] = "training"
         publish()
         monitor = PopulationTelemetry(directory,goal,state,agent,publish,stop,
-                                      [opponent_name(p) for p in args.opponent])
+                                      [opponent_name(p) for p in args.opponent],highlights)
         # Never save an unfinished rollout on failure. Existing periodic checkpoints remain recoverable.
         try:
             reason = train_matches(model,monitor,goal,directory)
         finally:
             release_qualification(model)
+        highlights.publish(force=True)
         del monitor
         atomic_save(model,output/f"model_{agent_name(i)}.zip")
         agent["saved_steps"]=model.num_timesteps
@@ -137,13 +141,18 @@ def run_population(args,services,environments):
     publish()
     history = output/"self_play.csv"
     frame_stamp = [float("-inf"),float("-inf")]
-    def frame(arena,group,game):
-        state["arenas"][arena] = dict(group=[agent_name(i) for i in group],
-                                      board=snapshot(game),occupancy=game.occupancy)
-        now = monotonic()
-        if now-frame_stamp[arena]>=0.25 or game.finished:
-            frame_stamp[arena]=now
-            publish()
+    def match_observer(arena,group):
+        names=[agent_name(i) for i in group]
+        recorder=MatchHighlights(highlights,state["phase"],names,enumerate(names))
+        def frame(game):
+            board=snapshot(game)
+            recorder.feed(board)
+            now=monotonic()
+            if now-frame_stamp[arena]>=0.5 or game.finished:
+                state["arenas"][arena]=dict(group=names,board=board,occupancy=game.occupancy)
+                frame_stamp[arena]=now
+                publish()
+        return frame
     def log_round(results):
         with history.open("a",newline="",encoding="utf-8") as stream:
             writer=csv.writer(stream)
@@ -169,7 +178,7 @@ def run_population(args,services,environments):
             results,buffers = [],{}
             for arena,group in enumerate(pair):
                 result, trajectories=play_match(models,group,seed,learn=True,
-                    on_frame=lambda g,a=arena,p=group:frame(a,p,g))
+                    on_frame=match_observer(arena,group))
                 seed+=1
                 results.append(result)
                 buffers.update(trajectories)
@@ -192,6 +201,7 @@ def run_population(args,services,environments):
             log_round(results)
             publish()
         save_models()
+        highlights.publish(force=True)
         publish()
         if stop.exists():
             break
@@ -209,7 +219,7 @@ def run_population(args,services,environments):
                     verified=False
                     break
                 result,_=play_match(models,group,seed,learn=False,
-                     on_frame=lambda g,a=arena,p=group:frame(a,p,g))
+                     on_frame=match_observer(arena,group))
                 seed+=1
                 if result["full_board_draw"]:
                     state["verification"]["passed"]+=1
@@ -219,6 +229,7 @@ def run_population(args,services,environments):
             if not verified:
                 break
         state["verification"]["complete"]=verified
+        highlights.publish(force=True)
         publish()
         if not verified:
             continue
@@ -234,8 +245,14 @@ def run_population(args,services,environments):
             publish()
             directory=output/agent_name(i)
             # validate() observes the same session-level stop request.
+            name=agent_name(i)
+            def validation_observer(lineup):
+                group=[name,*[opponent_name(args.validation[j]) for j in lineup]]
+                recorder=MatchHighlights(highlights,"validation",group,[(0,name)])
+                return lambda game:recorder.feed(snapshot(game))
             report=validate(model,heldout,args.validation,args.players,args.validation_rounds,
-                            args.seed+2**31,directory,stop_path=stop)
+                            args.seed+2**31,directory,stop_path=stop,observer_factory=validation_observer)
+            highlights.publish(force=True)
             reports[agent_name(i)]=report
             write_json(output/"validation.json",reports)
         if stop.exists():
@@ -250,9 +267,26 @@ def run_population(args,services,environments):
 
 
 class PopulationTelemetry(Telemetry):
-    def __init__(self,directory,goal,state,agent,publish,stop,names):
+    def __init__(self,directory,goal,state,agent,publish,stop,names,highlights):
         super().__init__(directory,None,goal=goal,opponent_names=names)
         self.state,self.agent,self.publish_population,self.stop=state,agent,publish,stop
+        self.highlights=highlights
+        self.recorder=None
+
+    def _on_step(self):
+        info=self.locals["infos"][0]
+        previous=self.board
+        # DummyVecEnv resets automatically; terminal_board is the real event frame.
+        result=super()._on_step()
+        if self.recorder is None:
+            group=[self.agent["name"],*[self.opponent_names[j] for j in info["lineup"]]]
+            self.recorder=MatchHighlights(self.highlights,"qualification",group,[(0,self.agent["name"])])
+            self.recorder.feed(previous)
+        self.recorder.feed(info.get("terminal_board",self.board))
+        if "terminal_board" in info:
+            self.recorder.finish()
+            self.recorder=None
+        return result
 
     def _on_rollout_start(self):
         if self.stop.exists():

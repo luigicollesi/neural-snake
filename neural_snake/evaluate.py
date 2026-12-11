@@ -11,14 +11,18 @@ from .env import SnakeEnv
 from .network import frozen_opponent
 
 
-def play_episode(model, env, seed):
+def play_episode(model, env, seed, on_frame=None):
     """Run one deterministic learner episode without updating any weights."""
     obs, _ = env.reset(seed=seed)
+    if on_frame:
+        on_frame(env.game)
     total = 0.0
     while True:
         action, _ = model.predict(obs, deterministic=True)
         obs, reward, terminated, truncated, info = env.step(action)
         total += reward
+        if on_frame:
+            on_frame(env.game)
         if terminated or truncated:
             return dict(won=info["won"], died=info["died"], draw=info["draw"],
                         turns=info["turns"], reward=total)
