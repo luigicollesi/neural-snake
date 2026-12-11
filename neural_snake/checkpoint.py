@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import zipfile
 
 from stable_baselines3.common.callbacks import BaseCallback
@@ -52,6 +53,30 @@ def recover(directory):
             print(f"Recovered {path}")
             return final
     raise FileNotFoundError(f"No complete PPO archive in {directory}")
+
+
+def export_checkpoint(source, destination):
+    """Copy a complete PPO archive outside OS temporary storage atomically."""
+    source, destination = Path(source), Path(destination).expanduser().resolve()
+    temporary_root = Path(tempfile.gettempdir()).resolve()
+    if destination.is_relative_to(temporary_root):
+        raise ValueError("Choose a destination outside the system temporary directory")
+    if destination.suffix.lower() != ".zip":
+        raise ValueError("The resumable model must have a .zip extension")
+    if not valid_zip(source):
+        raise ValueError("The source is not a complete PPO checkpoint")
+    # Stage in the destination directory so replacement works across filesystems.
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".neural-snake-",
+                                     suffix=".partial", delete=False) as stream:
+        staged = Path(stream.name)
+    try:
+        shutil.copyfile(source, staged)
+        if not valid_zip(staged):
+            raise ValueError("Exported checkpoint failed integrity verification")
+        staged.replace(destination)
+    finally:
+        staged.unlink(missing_ok=True)
+    return destination
 
 
 class UpdatedCheckpoint(BaseCallback):

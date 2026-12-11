@@ -1,11 +1,11 @@
 """Desktop dashboard. Launch with python -m neural_snake.dashboard."""
 from collections import deque
 import csv
-from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -49,6 +49,8 @@ class Dashboard:
         self.root = root
         self.process = None
         self.directory = None
+        self.workspace = tempfile.TemporaryDirectory(prefix="neural-snake-")
+        self.exported = False
         self.opponents = ()
         self.validation = ()
         self.replay = None
@@ -131,8 +133,12 @@ class Dashboard:
             self.chart_canvases.append(canvas)
         ttk.Label(outer, text="Green: learner   •   Blue / Gold / Purple: opponents   •   Red: fruit",
                   foreground=MUTED).pack(anchor="w", pady=3)
-        self.log = tk.StringVar(value="Logs and models will be saved under runs/local/.")
-        ttk.Label(outer, textvariable=self.log, foreground=MUTED, wraplength=1100).pack(anchor="w")
+        storage = ttk.Frame(outer)
+        storage.pack(fill="x")
+        self.export_button = ttk.Button(storage, text="Export model…", command=self.export_model, state="disabled")
+        self.export_button.pack(side="right")
+        self.log = tk.StringVar(value="Temporary storage — export your model before closing or restarting.")
+        ttk.Label(storage, textvariable=self.log, foreground=MUTED, wraplength=850).pack(side="left", fill="x", expand=True)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(250, self.poll)
         root.after(100, self.render_board)
@@ -150,11 +156,44 @@ class Dashboard:
         self.validation = filedialog.askopenfilenames(filetypes=[("PPO checkpoint", "*.zip")])
         self.validation_label.configure(text=f"{len(self.validation)} validation")
 
-    def start(self):
-        if self.process is not None:
+    def has_checkpoint(self):
+        return self.directory is not None and (
+            (self.directory / "model.zip").is_file() or
+            any((self.directory / "checkpoints").glob("ppo_*_steps.zip")))
+
+    def confirm_unsaved(self):
+        if self.has_checkpoint() and not self.exported:
+            return messagebox.askyesno(
+                "Unexported model",
+                "The current model is only in temporary storage. Continue without exporting it?")
+        return True
+
+    def export_model(self):
+        if self.process is not None or not self.has_checkpoint():
+            return
+        from .checkpoint import recover, export_checkpoint
+        destination = filedialog.asksaveasfilename(
+            title="Export model to permanent storage",
+            initialdir=str(Path.home()), initialfile="neural-snake-model.zip",
+            defaultextension=".zip", filetypes=[("PPO model", "*.zip")])
+        if not destination:
             return
         try:
-            output = Path("runs/local") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            source = recover(self.directory)
+            saved = export_checkpoint(source, Path(destination))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Export failed", str(exc))
+            return
+        self.exported = True
+        self.resume.set(str(saved))
+        self.log.set(f"Exported to {saved}")
+        messagebox.showinfo("Model exported", f"Saved to:\n{saved}")
+
+    def start(self):
+        if self.process is not None or not self.confirm_unsaved():
+            return
+        try:
+            output = Path(tempfile.mkdtemp(prefix="run-", dir=self.workspace.name))
             cmd = training_command(output, int(self.inputs["Matches (0=unlimited)"].get()),
                                    int(self.inputs["Seed"].get()), 2 if self.players.get()=="1x1" else 4,
                                    self.inputs["CNN widths"].get(), int(self.inputs["Dense"].get()),
@@ -164,17 +203,18 @@ class Dashboard:
                 raise ValueError("Resume checkpoint does not exist")
             if any(not Path(p).is_file() for p in self.opponents):
                 raise ValueError("Opponent checkpoint does not exist")
-            output.mkdir(parents=True)
             with (output / "train.log").open("w", encoding="utf-8") as stream:
                 self.process = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT)
             self.directory = output
+            self.exported = False
+            self.export_button.configure(state="disabled")
             self.data = self.replay = self.history_stamp = self.replay_stamp = None
             self.history = []
             self.frame_index = 0
             self.progress["value"] = 0
             self.metrics.set("Waiting for first training sample")
             self.status.set("Starting trainer…")
-            self.log.set(str(output.resolve()))
+            self.log.set(f"Temporary run: {output.resolve()} — export before closing.")
             self.start_button.configure(state="disabled")
             self.stop_button.configure(state="normal")
         except (ValueError, OSError) as exc:
@@ -191,7 +231,9 @@ class Dashboard:
             if messagebox.askyesno("Training active", "Request a safe stop? The window stays open until saving finishes."):
                 self.stop()
             return
-        self.root.destroy()
+        if self.confirm_unsaved():
+            self.workspace.cleanup()
+            self.root.destroy()
 
     def poll(self):
         try:
@@ -249,7 +291,8 @@ class Dashboard:
                     self.resume.set(str(self.directory / "model.zip"))
                 else:
                     self.status.set(f"Training failed (exit {code}) — see train.log; checkpoints may be recoverable")
-                self.log.set(str(self.directory.resolve()))
+                self.export_button.configure(state="normal" if self.has_checkpoint() else "disabled")
+                self.log.set(f"Temporary run: {self.directory.resolve()} — export before closing.")
         finally:
             self.root.after(250, self.poll)
 
