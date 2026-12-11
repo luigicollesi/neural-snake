@@ -40,8 +40,17 @@ def test_decreasing_losses_prevent_growth():
 
 def test_real_growth_at_rollout_boundary_and_resume(tmp_path):
     torch.set_num_threads(1)
-    env=make_vec_env(lambda:SnakeEnv(players=2,max_turns=2,track_board=True,
-                        opponent_pool=[lambda obs:0,lambda obs:1],rotation=Rotation(2,1)),n_envs=1,seed=2)
+    # Fixed one-turn test episodes: the opponent survives so qualification
+    # cannot finish before we exercise the growth hook.
+    def safe_test_opponent(obs):
+        y,x=np.argwhere(obs[0]==1)[0]
+        for action,(dx,dy) in enumerate(((0,-1),(0,1),(-1,0),(1,0))):
+            nx,ny=x+dx,y+dy
+            if 0<=nx<15 and 0<=ny<15 and obs[1,ny,nx]==0:
+                return action
+        raise AssertionError("Unexpected initial board")
+    env=make_vec_env(lambda:SnakeEnv(players=2,max_turns=1,track_board=True,
+                        opponent_pool=[safe_test_opponent,safe_test_opponent],rotation=Rotation(2,1)),n_envs=1,seed=2)
     model=create_model(env,[4,4],8,7)
     model.n_epochs=1
     goal=MatchGoal(2,12)
@@ -95,7 +104,11 @@ def test_balanced_growth_preserves_outputs_and_adds_independent_weights():
         assert parameters(model)==parameter_count([6,6],12)
         # Duplicate dense features receive different outgoing weights.
         weights=model.policy.action_net.weight.detach()
-        assert any(not torch.equal(weights[:,i],weights[:,j])
-                   for i in range(8) for j in range(8,12))
+        dense=model.policy.features_extractor.projection[0]
+        for j in range(8,12):
+            duplicates=[i for i in range(8) if torch.equal(dense.weight[i],dense.weight[j]) and
+                        torch.equal(dense.bias[i],dense.bias[j])]
+            assert duplicates
+            assert any(not torch.equal(weights[:,i],weights[:,j]) for i in duplicates)
     finally:
         env.close()
