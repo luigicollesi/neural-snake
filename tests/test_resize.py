@@ -28,6 +28,8 @@ def test_growth(source, channels):
     assert parameters(candidate) > parameters(source)
     assert max(output_errors(source, candidate).values()) < 1e-4
     assert candidate.num_timesteps == source.num_timesteps
+    assert candidate.target_kl == source.target_kl
+    assert candidate.normalize_advantage == source.normalize_advantage
 
 
 def test_prune_and_resume(source, tmp_path):

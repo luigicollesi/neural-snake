@@ -56,10 +56,10 @@ def test_sequential_pruning_and_rollback(tmp_path,monkeypatch,rollback):
     monkeypatch.setattr(pruning,"screen",screen)
     monkeypatch.setattr(pruning,"audit",lambda *a:dict(accepted=True,tested=800,lower_bound=-.004))
     calls=0
-    def integral(models,*a):
+    def integral(models,group,*a):
         nonlocal calls
         calls+=1
-        return int(not rollback or (rollback=="audit" and calls<=6) or all(m.width==2 for m in models))
+        return int(not rollback or (rollback=="audit" and calls<=6) or all(models[i].width==2 for i in group))
     monkeypatch.setattr(pruning,"integral",integral)
     monkeypatch.setattr(pruning.PPO,"load",lambda p,**k:original[ord(p.stem[-1])-65])
     assert pruning.prune_population(models,state,tmp_path,lambda:None,tmp_path/"stop",42)

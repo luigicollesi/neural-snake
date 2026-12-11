@@ -149,3 +149,39 @@ def test_qualified_model_can_be_saved_and_resumed_without_environment(tmp_path):
     for key,value in model.policy.state_dict().items():
         torch.testing.assert_close(value,restored.policy.state_dict()[key])
     env.close()
+
+
+def test_accumulation_keeps_gae_and_weights_until_one_update(tmp_path):
+    import numpy as np
+    from neural_snake.self_play import RoundBatch, BUFFER_FIELDS
+    torch.set_num_threads(1)
+    env=make_vec_env(SnakeEnv,n_envs=1)
+    models=[create_model(env,[4],8,42+i) for i in range(4)]
+    for m in models:
+        m.set_logger(configure(folder=str(tmp_path),format_strings=[]))
+    before=[{k:v.clone() for k,v in m.policy.state_dict().items()} for m in models]
+    batch=RoundBatch(4,target=1000,maximum=1000,max_rounds=3)
+    expected=[[] for m in models]
+    try:
+        for turn,pair in enumerate(schedule(2)):
+            buffers={}
+            for group in pair:
+                _,part=play_match(models,group,turn+42,learn=True,max_turns=3)
+                buffers.update(part)
+            for i,b in buffers.items():
+                expected[i].append({k:getattr(b,k).copy() for k in BUFFER_FIELDS})
+            batch.add(buffers)
+            assert batch.ready==(turn==2)
+        for m,weights in zip(models,before):
+            assert m.num_timesteps==0
+            assert all(torch.equal(v,m.policy.state_dict()[k]) for k,v in weights.items())
+        merged=batch.drain()
+        assert batch.rounds==0
+        for i,b in merged.items():
+            for k in BUFFER_FIELDS:
+                np.testing.assert_array_equal(getattr(b,k),np.concatenate([x[k] for x in expected[i]]))
+        update_round(models,merged)
+        assert all(m.num_timesteps==merged[i].buffer_size and m._n_updates<=5 for i,m in enumerate(models))
+        assert all(m.n_epochs==10 and m.target_kl==.02 for m in models)
+    finally:
+        env.close()

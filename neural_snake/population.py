@@ -16,7 +16,7 @@ from .network import create_model
 from .opponents import load_opponents, opponent_name, parse_external
 from .opponent_manager import OpponentManager, StartupCancelled
 from .rotation import Rotation, MatchGoal, validate_pools, validation_lineups
-from .self_play import play_match, update_round
+from .self_play import play_match, update_round, RoundBatch
 from .telemetry import Telemetry, snapshot, write_json
 from .tournament import schedule
 from .highlights import Highlights, MatchHighlights
@@ -231,6 +231,18 @@ def run_population(args,services,environments):
     for trend,model in zip(trends,models):
         trend.reset(model.num_timesteps)
     last_round_log=float("-inf")
+    batch=RoundBatch(count)
+    def flush_batch():
+        if not batch.rounds:
+            return
+        buffers=batch.drain()
+        try:
+            update_round(models,buffers)
+        finally:
+            buffers.clear()
+        for i,m in enumerate(models):
+            state["agents"][i]["steps"]=m.num_timesteps
+        state["pending_steps"]=0
     while not stop.exists():
         state["cycle"] += 1
         state["phase"] = "self_play"
@@ -252,11 +264,12 @@ def run_population(args,services,environments):
                 seed+=1
                 results.append(result)
                 buffers.update(trajectories)
-            try:
-                update_round(models,buffers)
-            finally:
-                buffers.clear()
-                trajectories.clear()
+            batch.add(buffers)
+            buffers.clear()
+            trajectories.clear()
+            state["pending_steps"]=sum(batch.sizes)
+            if batch.ready:
+                flush_batch()
             for result in results:
                 cycle_full &= result["full_board_draw"]
                 state["cycle_integrals"]+=int(result["full_board_draw"])
@@ -279,7 +292,9 @@ def run_population(args,services,environments):
             if now-last_round_log>=2:
                 print(f"[Self-Play] Cycle {state['cycle']} | round {r}/{state['rounds']} | integral draws {state['cycle_integrals']}/{2*state['rounds']}",flush=True)
                 last_round_log=now
-        if not stop.exists() and not cycle_full:
+        if cycle_full or stop.exists():
+            flush_batch()
+        if not stop.exists() and not cycle_full and not batch.rounds:
             for i,model in enumerate(models):
                 maybe_expand(model,trends[i],state["agents"][i],output/agent_name(i),"self_play",(args.seed+model.num_timesteps+i)%2**31)
         save_models(force=cycle_full or stop.exists())
@@ -359,6 +374,7 @@ def run_population(args,services,environments):
             return
         finish("full_board_verified")
         return
+    flush_batch()
     save_models()
     finish("manual_stop")
 

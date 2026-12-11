@@ -1,7 +1,7 @@
 """Independent PPO: one trajectory per participant, simultaneous game moves.
 
-All policies remain fixed throughout both matches of a round. Only then
-are the independent PPO optimizers updated. No additional rewards.
+All policies remain fixed throughout the collected rounds.
+Each complete trajectory is used in exactly one PPO update batch.
 """
 import numpy as np
 import torch
@@ -9,6 +9,49 @@ from stable_baselines3.common.buffers import RolloutBuffer
 
 from .env import observe
 from .game import Game
+
+BUFFER_FIELDS=("observations","actions","rewards","returns","episode_starts","values","log_probs","advantages")
+
+
+class RoundBatch:
+    """Bounded on-policy accumulation; never cross a policy update."""
+    def __init__(self,count,target=256,maximum=1024,max_rounds=32):
+        self.count=count
+        self.target,self.maximum,self.max_rounds=target,maximum,max_rounds
+        self.parts=[[] for _ in range(count)]
+        self.sizes=[0]*count
+        self.rounds=0
+
+    def add(self,buffers):
+        if set(buffers)!=set(range(self.count)) or any(b.buffer_size<1 for b in buffers.values()):
+            raise ValueError("Incomplete population round")
+        for i,b in buffers.items():
+            self.parts[i].append(b)
+            self.sizes[i]+=b.buffer_size
+        self.rounds+=1
+
+    @property
+    def ready(self):
+        return min(self.sizes)>=self.target or max(self.sizes)>=self.maximum or self.rounds>=self.max_rounds
+
+    def drain(self):
+        if not self.rounds:
+            return {}
+        merged={}
+        for i,parts in enumerate(self.parts):
+            b=parts[0]
+            if len(parts)>1:
+                # GAE is already computed per completed episode, so no
+                # advantage can leak across two independent games.
+                for key in BUFFER_FIELDS:
+                    setattr(b,key,np.concatenate([getattr(p,key) for p in parts],axis=0))
+                b.buffer_size=b.pos=self.sizes[i]
+                b.full=True
+            merged[i]=b
+        self.parts=[[] for _ in range(self.count)]
+        self.sizes=[0]*self.count
+        self.rounds=0
+        return merged
 
 
 def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
@@ -63,8 +106,10 @@ def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
                   survivors=[i for seat,i in enumerate(group) if game.snakes[seat].alive])
     for i,buffer in buffers.items():
         used = max_turns if buffer.full else buffer.pos
-        for name in ("observations","actions","rewards","returns","episode_starts","values","log_probs","advantages"):
-            setattr(buffer,name,getattr(buffer,name)[:used])
+        for name in BUFFER_FIELDS:
+            array=getattr(buffer,name)
+            # Do not retain a 1,000-turn allocation for a short trajectory.
+            setattr(buffer,name,array[:used].copy() if used<max_turns else array)
         buffer.buffer_size, buffer.pos, buffer.full = used, used, True
         buffer.compute_returns_and_advantage(last_values=torch.zeros(1,device=models[i].device),
                                               dones=np.array([True]))
@@ -82,8 +127,17 @@ def update_round(models, buffers):
         model.rollout_buffer = buffer
         model.num_timesteps += buffer.buffer_size
         model._current_progress_remaining = 1.0
+        epochs,batch_size=model.n_epochs,model.batch_size
         try:
+            model.n_epochs=min(epochs,5)
+            # Avoid a final one-sample minibatch where advantage
+            # normalization is undefined; SB3 handles a one-step batch.
+            if buffer.buffer_size>1:
+                model.batch_size=min(batch_size,buffer.buffer_size)
+                while model.batch_size>2 and buffer.buffer_size%model.batch_size==1:
+                    model.batch_size-=1
             model.train()
         finally:
+            model.n_epochs,model.batch_size=epochs,batch_size
             # PPO is on-policy: this batch will never be used again.
             model.rollout_buffer = None

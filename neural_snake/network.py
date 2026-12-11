@@ -36,7 +36,7 @@ def create_model(env, channels, features, seed, resume=None, verbose=0):
     return PPO("CnnPolicy", env, device="cpu", seed=seed, verbose=verbose,
                n_steps=256, batch_size=128 if getattr(env, 'num_envs', 1) > 1 else 64,
                gamma=0.995, gae_lambda=0.95, learning_rate=3e-4,
-               ent_coef=0.01, policy_kwargs=policy_kwargs(channels, features))
+               ent_coef=0.01, target_kl=0.02, policy_kwargs=policy_kwargs(channels, features))
 
 
 def frozen_opponent(model):

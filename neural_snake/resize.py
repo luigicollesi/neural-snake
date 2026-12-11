@@ -79,6 +79,8 @@ def resize(source, channels, features, mode, seed=42, symmetry_break=False):
                 gae_lambda=source.gae_lambda, learning_rate=source.learning_rate,
                 ent_coef=source.ent_coef, clip_range=source.clip_range,
                 vf_coef=source.vf_coef, max_grad_norm=source.max_grad_norm,
+                target_kl=source.target_kl, normalize_advantage=source.normalize_advantage,
+                clip_range_vf=source.clip_range_vf,
                 policy_kwargs=policy_kwargs(channels, features))
     old, new = source.policy.features_extractor, model.policy.features_extractor
     rng = torch.Generator().manual_seed(seed)
