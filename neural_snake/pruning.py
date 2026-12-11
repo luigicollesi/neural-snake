@@ -1,0 +1,250 @@
+"""Sequential width minimization with frozen peers and a fresh population gate."""
+import csv
+from itertools import combinations
+import math
+import random
+
+import numpy as np
+from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import BaseCallback
+
+from .checkpoint import atomic_save
+from .compare import paired_bound, benchmark
+from .env import SnakeEnv
+from .network import parameters
+from .resize import dimensions, resize
+from .rotation import Rotation
+from .self_play import play_match
+from .tournament import schedule
+
+AUDIT_GAMES=800
+MARGIN=.005
+FINE_TUNE_STEPS=2048
+
+
+def targets(model):
+    """Coarse width reduction, then individual coordinates down to one unit."""
+    channels, features=dimensions(model)
+    widths=[*channels,features]
+    coarse=[max(1,math.floor(w*.8)) for w in widths]
+    if coarse!=widths:
+        yield coarse[:-1],coarse[-1]
+    # Exhaust all single-neuron/filter removals if a coarse proposal fails.
+    for i in sorted(range(len(widths)),key=lambda j:widths[j],reverse=True):
+        if widths[i]>1:
+            smaller=widths.copy()
+            smaller[i]-=1
+            if smaller!=coarse:
+                yield smaller[:-1],smaller[-1]
+
+
+def detach(model):
+    env=model.get_env()
+    if env is not None:
+        env.close()
+    model.env=None
+    model.rollout_buffer=None
+    model._last_obs=None
+    model._last_episode_starts=None
+
+
+class StopCandidate(BaseCallback):
+    def __init__(self,stop):
+        super().__init__()
+        self.stop=stop
+
+    def _on_step(self):
+        return not self.stop.exists()
+
+
+def fine_tune(candidate, peers, index, players, seed, stop):
+    # Only the candidate learns; already-pruned peers automatically participate.
+    pool=[lambda obs,m=m: m.predict(obs,deterministic=True)[0]
+          for j,m in enumerate(peers) if j!=index]
+    env=SnakeEnv(players=players,opponent_pool=pool,rotation=Rotation(len(pool),players-1))
+    detach(candidate)
+    try:
+        candidate.set_env(env)
+        candidate.set_random_seed(seed)
+        candidate.learn(total_timesteps=FINE_TUNE_STEPS,reset_num_timesteps=False,
+                        callback=StopCandidate(stop))
+    finally:
+        detach(candidate)
+
+
+def groups_for(count,index,players):
+    return [(index,*group) for group in combinations(
+        [j for j in range(count) if j!=index],players-1)]
+
+
+def integral(models,group,seed,observer=None):
+    result,_=play_match(models,group,seed,learn=False,on_frame=observer)
+    return int(result["full_board_draw"])
+
+
+def screen(models, candidate, index, groups, rng, stop):
+    trial=list(models)
+    trial[index]=candidate
+    for group in groups:
+        if stop.exists():
+            return False
+        # Every possible lineup must still achieve the actual self-play goal.
+        if not integral(trial,rng.sample(group,len(group)),rng.randrange(2**63)):
+            return False
+    return True
+
+
+def audit(models,original,candidate,index,groups,rng,stop,progress,games=AUDIT_GAMES):
+    """Paired independent fresh seeds; strict empirical non-degradation.
+
+    The original pre-prune policy is the reference at every accepted width,
+    so a sequence of small tolerances cannot silently accumulate.
+    """
+    reference=list(models)
+    reference[index]=original
+    trial=list(models)
+    trial[index]=candidate
+    before,after=[],[]
+    for j in range(games):
+        if stop.exists():
+            return None
+        group=rng.choice(groups)
+        group=rng.sample(group,len(group))
+        seed=rng.randrange(2**63)
+        b=integral(reference,group,seed)
+        a=integral(trial,group,seed)
+        before.append(b)
+        after.append(a)
+        if (j+1)%10==0 or j+1==games or a<b:
+            progress(j+1,games)
+        # No observed loss of a previously successful cooperative match.
+        if a<b:
+            return dict(accepted=False,tested=j+1,reason="integral_loss")
+    report=paired_bound(np.asarray(before),np.asarray(after),.05)
+    report["accepted"]=report["lower_bound"]>=-MARGIN and report["delta"]>=0
+    report["tested"]=games
+    return report
+
+
+def prune_population(models,state,output,publish,stop,seed,observer_factory=None):
+    rng=random.Random(seed)
+    count=len(models)
+    players=state["players"]
+    state["phase"]="pruning"
+    state["pruning"]=dict(done=0,total=count,stage="search",tested=0,games=0,attempt=0)
+    progress=state["pruning"]
+    # Keep rollback files, not a second full population in RAM.
+    for i,model in enumerate(models):
+        agent=state["agents"][i]
+        agent.update(prune_original_parameters=parameters(model),prune_status="pending",
+                     prune_reductions=0)
+        atomic_save(model,output/f"pre_prune_{agent['name']}.zip")
+    publish()
+    for i in range(count):
+        if stop.exists():
+            return False
+        agent=state["agents"][i]
+        name=agent["name"]
+        state["active_agent"]=name
+        agent["prune_status"]="search"
+        original=models[i]
+        groups=groups_for(count,i,players)
+        progress.update(stage="search",attempt=0,tested=0,games=0)
+        publish()
+        while not stop.exists():
+            accepted=False
+            for channels,features in targets(models[i]):
+                if stop.exists():
+                    return False
+                progress.update(stage="screen",attempt=progress["attempt"]+1,tested=0,games=0)
+                publish()
+                candidate=resize(models[i],channels,features,"prune",rng.randrange(2**31))
+                try:
+                    passed=screen(models,candidate,i,groups,rng,stop)
+                    if not passed and not stop.exists():
+                        progress["stage"]="fine_tune"
+                        publish()
+                        fine_tune(candidate,models,i,players,rng.randrange(2**31),stop)
+                        passed=screen(models,candidate,i,groups,rng,stop)
+                    if stop.exists():
+                        return False
+                    report=dict(accepted=False,reason="screen",tested=0)
+                    if passed:
+                        progress.update(stage="audit",tested=0,games=AUDIT_GAMES)
+                        publish()
+                        def on_progress(done,total):
+                            progress.update(tested=done,games=total)
+                            publish()
+                        report=audit(models,original,candidate,i,groups,rng,stop,on_progress)
+                        if report is None:
+                            return False
+                    old,new=parameters(models[i]),parameters(candidate)
+                    # Preserve real parameter and inference-cost improvements.
+                    if report["accepted"]:
+                        before,after=benchmark(models[i]),benchmark(candidate)
+                        report["faster"]=after["p50_ms"]<before["p50_ms"]
+                        report["accepted"]=new<old and report["faster"]
+                    with (output/name/"pruning.csv").open("a",newline="",encoding="utf-8") as stream:
+                        writer=csv.writer(stream)
+                        if stream.tell()==0:
+                            writer.writerow(["attempt","old","new","channels","features","tested","lower_bound","accepted","reason"])
+                        writer.writerow([progress["attempt"],old,new,str(channels),features,report["tested"],
+                                         report.get("lower_bound",""),report["accepted"],report.get("reason","audit")])
+                    if report["accepted"]:
+                        atomic_save(candidate,output/f"model_{name}.zip")
+                        models[i]=candidate
+                        agent.update(channels=channels,features=features,parameters=new,
+                                     steps=candidate.num_timesteps,saved_steps=candidate.num_timesteps,
+                                     prune_reductions=agent["prune_reductions"]+1)
+                        print(f"[Pruning] {name}: {old} -> {new} parameters",flush=True)
+                        accepted=True
+                        publish()
+                        break
+                finally:
+                    detach(candidate)
+                print(f"[Pruning] {name}: rejected {channels}/{features}",flush=True)
+            if not accepted:
+                break
+        if stop.exists():
+            return False
+        agent["prune_status"]="finished" if agent["prune_reductions"] else "unchanged"
+        progress["done"]=i+1
+        publish()
+        del original
+    # The completed reduced cohort must still pass the original population gate.
+    state["active_agent"]=None
+    progress.update(stage="population_check",tested=0,games=2*state["rounds"])
+    publish()
+    def gate():
+        progress["tested"]=0
+        for pair in schedule(players,rng.randrange(2**63)):
+            for arena,group in enumerate(pair):
+                if stop.exists():
+                    return False
+                observer=observer_factory(arena,group) if observer_factory else None
+                if not integral(models,group,rng.randrange(2**63),observer):
+                    return False
+                progress["tested"]+=1
+                publish()
+        return True
+    if gate():
+        progress["stage"]="complete"
+        publish()
+        return True
+    if stop.exists():
+        return False
+    # Restore all original policies if their replacements interact badly.
+    print("[Pruning] Population gate failed; restoring pre-prune cohort",flush=True)
+    progress["stage"]="rollback"
+    for i,agent in enumerate(state["agents"]):
+        name=agent["name"]
+        restored=PPO.load(output/f"pre_prune_{name}.zip",device="cpu")
+        restored.set_logger(models[i].logger if hasattr(models[i],"_logger") else models[0].logger)
+        detach(models[i])
+        models[i]=restored
+        channels,features=dimensions(restored)
+        agent.update(channels=channels,features=features,parameters=parameters(restored),
+                     steps=restored.num_timesteps,saved_steps=restored.num_timesteps,prune_status="rolled_back")
+        atomic_save(restored,output/f"model_{name}.zip")
+    publish()
+    return gate()

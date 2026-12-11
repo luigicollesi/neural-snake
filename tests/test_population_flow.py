@@ -57,6 +57,11 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
     monkeypatch.setattr(population,"play_match",play)
     monkeypatch.setattr(population,"update_round",update)
     monkeypatch.setattr(population,"validate",validate)
+    def prune(models,state,*args):
+        assert state["verification"]["complete"]
+        state["phase"]="pruning"
+        return True
+    monkeypatch.setattr(population,"prune_population",prune)
     population.run(args)
     state=json.loads((tmp_path/"population.json").read_text())
     assert calls["qualify"]==4

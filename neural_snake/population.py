@@ -21,6 +21,7 @@ from .telemetry import Telemetry, snapshot, write_json
 from .tournament import schedule
 from .highlights import Highlights, MatchHighlights
 from .adaptive import RewardTrend, maybe_expand, parameter_count
+from .pruning import prune_population
 
 
 def agent_name(i):
@@ -307,6 +308,12 @@ def run_population(args,services,environments):
             print("[Verification] Failed; resuming learning",flush=True)
             continue
         state["arenas"]=[None,None]
+        if not prune_population(models,state,output,publish,stop,args.seed+2**48+state["cycle"],match_observer):
+            if stop.exists():
+                break
+            for trend,model in zip(trends,models):
+                trend.reset(model.num_timesteps)
+            continue
         heldout=prepare(args.validation,"validation_setup")
         state["phase"]="validation"
         total_matches=sum(1 for _ in validation_lineups(len(heldout),args.players-1,args.validation_rounds))
