@@ -193,6 +193,11 @@ class Dashboard:
             self.catalogue = rows
             self.refresh_library()
             window.destroy()
+        def use_auto():
+            for _,role,url in entries:
+                if role.get()!="off":
+                    url.set("auto")
+        ttk.Button(window,text="Use automatic startup",command=use_auto).grid(row=len(entries)+2,column=0,columnspan=2,pady=10)
         ttk.Button(window,text="Save selection",command=save).grid(row=len(entries)+2,column=3,pady=10)
 
     def choose_resume(self):

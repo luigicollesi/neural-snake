@@ -55,7 +55,7 @@ class OpponentManager:
     def __init__(self, output, players=2, root=None):
         self.output = Path(output)
         self.players = players
-        self.root = Path(root) if root else cache_root()
+        self.root = (Path(root) if root else cache_root()).expanduser().resolve()
         self.stack = ExitStack()
 
     def __enter__(self):
@@ -130,13 +130,15 @@ class OpponentManager:
         repository, internal, suffix, recipe=RECIPES[slug]
         path,revision=self.source(repository)
         port=free_port()
+        proc=None
         if slug=="snork":
             binary=path/"target"/"release"/("server.exe" if sys.platform=="win32" else "server")
             if not binary.is_file():
                 self.command(["cargo","build","--release","--bin","server"],cwd=path)
             with (self.output/f"{slug}.log").open("w",encoding="utf-8") as log:
                 proc=subprocess.Popen([str(binary),"--host",f"127.0.0.1:{port}"],cwd=path,
-                                      stdout=log,stderr=subprocess.STDOUT)
+                                      stdout=log,stderr=subprocess.STDOUT,
+                                      env={**os.environ,"RUST_LOG":"error"})
             self.stack.callback(self.stop_process,proc)
         else:
             if not shutil.which("docker"):
@@ -171,6 +173,8 @@ class OpponentManager:
         deadline=monotonic()+90
         while True:
             self.check_stop()
+            if proc is not None and proc.poll() is not None:
+                raise RuntimeError(f"{slug} exited during startup; see {slug}.log")
             try:
                 bot.check()
                 break
