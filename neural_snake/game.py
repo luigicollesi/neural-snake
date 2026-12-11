@@ -13,6 +13,12 @@ class Snake:
     body: list[tuple[int, int]]  # head first
     health: int = 100
     alive: bool = True
+    turns_played: int = 0
+    fruits_eaten: int = 0
+
+    @property
+    def survived_turns(self):
+        return max(0, self.turns_played-int(not self.alive))
 
 
 class Game:
@@ -67,6 +73,7 @@ class Game:
         eaten = set()
         for i in active:
             s = self.snakes[i]
+            s.turns_played += 1
             dx, dy = DIRECTIONS[actions[i]]
             x, y = s.body[0]
             head = (x + dx, y + dy)
@@ -74,6 +81,7 @@ class Game:
             proposed[i] = [head] + (s.body if grows else s.body[:-1])
             s.health = 100 if grows else s.health - 1
             if grows:
+                s.fruits_eaten += 1
                 eaten.add(head)
                 rewards[i] += FRUIT
         bodies = {p for body in proposed.values() for p in body[1:]}

@@ -103,6 +103,9 @@ def play_match(models, group, seed, *, learn, on_frame=None, max_turns=1000):
     result = dict(group=list(group), winner=group[game.winner] if game.winner is not None else None,
                   full_board_draw=game.full_board_draw, turns=game.turn, occupancy=game.occupancy,
                   rewards={str(i):r for i,r in rewards_total.items()},
+                  turns_played={str(i):game.snakes[seat].turns_played for seat,i in enumerate(group)},
+                  survived_turns={str(i):game.snakes[seat].survived_turns for seat,i in enumerate(group)},
+                  fruits_eaten={str(i):game.snakes[seat].fruits_eaten for seat,i in enumerate(group)},
                   survivors=[i for seat,i in enumerate(group) if game.snakes[seat].alive])
     for i,buffer in buffers.items():
         used = max_turns if buffer.full else buffer.pos

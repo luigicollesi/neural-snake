@@ -39,6 +39,7 @@ class RewardTrend:
         self.since_steps = 0
         self.blocked = False
         self.calibration = None
+        self.decision = "waiting_matches"
 
     def remember(self, observations):
         # Retain only a small, independent copy of recent on-policy states.
@@ -67,7 +68,13 @@ class RewardTrend:
         return self.mean(list(self.samples)[-self.window:])
 
     def stalled(self, steps):
-        if self.blocked or len(self.samples)<3*self.window or steps-self.since_steps<self.min_steps:
+        if self.blocked:
+            return False
+        if len(self.samples)<3*self.window:
+            self.decision="waiting_matches"
+            return False
+        if steps-self.since_steps<self.min_steps:
+            self.decision="waiting_steps"
             return False
         if self.matches-self.checked<self.window:
             return False
@@ -84,7 +91,9 @@ class RewardTrend:
                        (bonus>=MIN_BONUS_GAIN and loss>-MIN_LOSS_REDUCTION and net>=0) or
                        (loss>=MIN_LOSS_REDUCTION and bonus>-MIN_BONUS_GAIN and net>=0))
             return not improving
-        return slow(a,b) and slow(b,c)
+        stalled=slow(a,b) and slow(b,c)
+        self.decision="stalled" if stalled else "improving"
+        return stalled
 
     def reset(self, steps):
         self.samples.clear()
@@ -92,6 +101,7 @@ class RewardTrend:
         self.since_steps=steps
         self.blocked=False
         self.calibration=None
+        self.decision="waiting_matches"
 
 
 def next_architecture(model, expansions):
@@ -136,12 +146,24 @@ def expand_in_place(model, channels, features, seed, observations=None):
 
 def maybe_expand(model, trend, agent, directory, phase, seed):
     agent.update(reward_trend=trend.summary(),trend_matches=min(len(trend.samples),trend.window))
-    if not trend.stalled(model.num_timesteps):
+    stalled=trend.stalled(model.num_timesteps)
+    diagnostic=dict(status=trend.decision,matches=len(trend.samples),required_matches=3*trend.window,
+                    steps=model.num_timesteps-trend.since_steps,required_steps=trend.min_steps,
+                    checked=trend.checked)
+    previous=agent.get("growth_diagnostic",{})
+    agent["growth_diagnostic"]=diagnostic
+    if (previous.get("status"),previous.get("checked"))!=(diagnostic["status"],diagnostic["checked"]):
+        print(f"[Growth] {agent['name']}: {trend.decision} | "
+              f"matches {diagnostic['matches']}/{diagnostic['required_matches']} | "
+              f"trained steps {diagnostic['steps']}/{diagnostic['required_steps']}",flush=True)
+    if not stalled:
         return False
     target=next_architecture(model,agent.get("expansions",0))
     if target is None:
         trend.blocked=True
+        trend.decision="resource_guard"
         agent["growth_status"]="resource_guard"
+        agent["growth_diagnostic"]["status"]=trend.decision
         print(f"[Growth] {agent['name']}: parameter safety guard reached; learning continues",flush=True)
         return False
     old=parameters(model)
@@ -155,7 +177,9 @@ def maybe_expand(model, trend, agent, directory, phase, seed):
         errors=expand_in_place(model,*target,seed,observations=trend.calibration)
     except ValueError as exc:
         trend.blocked=True
+        trend.decision="equivalence_failed"
         agent["growth_status"]="equivalence_failed"
+        agent["growth_diagnostic"]["status"]=trend.decision
         print(f"[Growth] {agent['name']}: rejected: {exc}; original policy retained",flush=True)
         return False
     channels,features=target

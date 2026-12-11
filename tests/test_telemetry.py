@@ -33,6 +33,11 @@ def test_records_real_terminal_and_live_board(tmp_path):
     assert data["approx_kl"] is not None
     assert data["optimizer_epochs"]>0
     assert "clip_fraction" in rows[-1]
+    matches=list(csv.DictReader((tmp_path/"matches.csv").read_text().splitlines()))
+    assert len(matches)==data["episodes"]
+    assert all(int(m["survived_turns"])==int(m["turns_played"])-(m["outcome"]=="DEATH") for m in matches)
+    assert data["mean_fruits"] is not None
+    assert data["mean_survived_turns"] is not None
 
 
 class RequestStop(BaseCallback):

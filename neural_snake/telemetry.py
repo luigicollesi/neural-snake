@@ -44,6 +44,8 @@ class Telemetry(BaseCallback):
         self.frames = []
         self.board = None
         self.completed_steps = 0
+        self.match_log_label = "Train"
+        self.match_log_model = "learner"
 
     def _on_training_start(self):
         self.started = monotonic()
@@ -61,6 +63,7 @@ class Telemetry(BaseCallback):
 
     def _on_step(self):
         infos = self.locals["infos"]
+        rows = []
         for info in infos:
             if "episode" in info:
                 won, died, draw = (int(info[key]) for key in ("won", "died", "draw"))
@@ -68,7 +71,27 @@ class Telemetry(BaseCallback):
                 self.wins += won
                 self.deaths += died
                 self.draws += draw
-                self.recent.append((won, died, draw, info["episode"]["r"], info["episode"]["l"]))
+                turns = int(info["turns"])
+                survived = int(info["survived_turns"])
+                fruits = int(info["fruits_eaten"])
+                reward = float(info["episode"]["r"])
+                self.recent.append((won,died,draw,reward,turns,survived,fruits))
+                lineup = " / ".join(self.opponent_names[i] for i in info["lineup"]) if self.opponent_names else str(info["lineup"])
+                outcome = "WIN" if won else "DEATH" if died else "DRAW"
+                row = dict(match=self.episodes,model=self.match_log_model,opponents=lineup,
+                           outcome=outcome,turns_played=turns,survived_turns=survived,
+                           fruits_eaten=fruits,reward=reward,trained_steps=self.completed_steps,
+                           collected_steps=self.num_timesteps,parameters=parameters(self.model))
+                rows.append(row)
+                print(f"[{self.match_log_label}] {self.match_log_model} #{self.episodes} | {outcome} | "
+                      f"survived {survived}/{turns} turns | fruits {fruits} | reward {reward:+.2f} | "
+                      f"trained {self.completed_steps} | vs {lineup}",flush=True)
+        if rows:
+            with (self.directory/"matches.csv").open("a",newline="",encoding="utf-8") as stream:
+                writer=csv.DictWriter(stream,fieldnames=list(rows[0]))
+                if stream.tell()==0:
+                    writer.writeheader()
+                writer.writerows(rows)
         current = snapshot(self.training_env.get_attr("game", indices=0)[0])
         terminal = infos[0].get("terminal_board")
         if self.record_replay:
@@ -106,6 +129,8 @@ class Telemetry(BaseCallback):
                     draw_rate=sum(x[2] for x in self.recent)/n if n else None,
                     mean_reward=sum(x[3] for x in self.recent)/n if n else None,
                     mean_turns=sum(x[4] for x in self.recent)/n if n else None,
+                    mean_survived_turns=sum(x[5] for x in self.recent)/n if n else None,
+                    mean_fruits=sum(x[6] for x in self.recent)/n if n else None,
                     parameters=parameters(self.model), **ppo_metrics(self.model))
         if self.goal is not None:
             lineup = self.training_env.get_attr('lineup', indices=0)[0]

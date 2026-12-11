@@ -43,7 +43,8 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
         success=learn or scenario!="retry" or calls["verify"]>1
         return dict(group=list(group),winner=None,full_board_draw=success,turns=10,
                     occupancy=1.0 if success else .5,rewards={str(i):0.0 for i in group},
-                    survivors=list(group)),{i:SimpleNamespace(buffer_size=256) for i in group} if learn else {}
+                    turns_played={str(i):10 for i in group},survived_turns={str(i):10 for i in group},
+                    fruits_eaten={str(i):0 for i in group},survivors=list(group)),{i:SimpleNamespace(buffer_size=256) for i in group} if learn else {}
 
     def update(models,buffers):
         assert set(buffers)==set(range(4))

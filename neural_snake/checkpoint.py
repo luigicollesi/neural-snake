@@ -135,10 +135,10 @@ def export_population(source, destination):
             for name,p in models:
                 archive.write(p,name)
             archive.writestr('checkpoint_manifest.json',json.dumps(provenance,indent=2))
-            for p in (source/"population.json", source/"validation.json", source/"self_play.csv"):
+            for p in (source/"population.json", source/"validation.json", source/"self_play.csv", source/"self_play_matches.csv"):
                 if p.is_file():
                     archive.write(p,p.name)
-            for p in sorted([*source.glob("*/history.csv"),*source.glob("*/growth.csv"),*source.glob("*/pruning.csv")]):
+            for p in sorted([*source.glob("*/history.csv"),*source.glob("*/matches.csv"),*source.glob("*/growth.csv"),*source.glob("*/pruning.csv")]):
                 archive.write(p,p.relative_to(source))
         with zipfile.ZipFile(staged) as archive:
             if archive.testzip() is not None:

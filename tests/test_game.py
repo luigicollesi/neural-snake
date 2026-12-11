@@ -65,3 +65,20 @@ def test_fruit_and_death_are_additive():
     g = scenario([(2, 2), (1, 2)], [(4, 2), (5, 2)])
     g.food = {(3, 2)}
     assert g.step([3, 2, 0, 0]) == [DEATH + FRUIT, DEATH + FRUIT, 0, 0]
+
+
+def test_metrics_count_fatal_fruit_and_exclude_fatal_turn_from_survival():
+    g=scenario([(2,2),(1,2)],[(4,2),(5,2)])
+    g.food={(3,2)}
+    assert g.step([3,2,0,0])==[DEATH+FRUIT,DEATH+FRUIT,0,0]
+    for snake in g.snakes[:2]:
+        assert snake.turns_played==1 and snake.survived_turns==0 and snake.fruits_eaten==1
+
+
+def test_metrics_freeze_when_a_snake_dies_before_match_ends():
+    g=scenario([(0,1),(1,1)],[(8,8),(8,9)],[(12,12),(12,13)])
+    g.step([2,0,0,0])
+    assert not g.finished
+    g.step([0,0,0,0])
+    assert g.snakes[0].turns_played==1 and g.snakes[0].survived_turns==0
+    assert g.snakes[1].turns_played==2 and g.snakes[1].survived_turns==2

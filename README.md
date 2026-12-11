@@ -451,7 +451,9 @@ O console integrado acompanha train.log incrementalmente, com opção **Seguir l
 | --- | --- |
 | Bônus / penalização / saldo médio | Tendência das recompensas reais por partida |
 | Taxa de vitória | Frequência de vitórias, dependente do conjunto de adversários |
-| Tempo médio de sobrevivência | Indicador auxiliar de comportamento |
+| Tempo médio de sobrevivência | Turnos concluídos vivo, excluindo o turno fatal |
+| Frutas por partida | Consumo efetivo, inclusive no turno fatal |
+| Diagnóstico de crescimento | Janelas e passos mínimos, tendência de melhoria ou motivo do bloqueio |
 | Ocupação e empates integrais | Progresso do objetivo coletivo |
 | Approx KL | Magnitude aproximada da mudança de política no PPO |
 | Clip fraction | Fração das razões de probabilidade atingidas pelo clipping |
@@ -475,6 +477,8 @@ A interface utiliza um diretório privado temporário da sessão, normalmente ab
 | self_play.csv | Resultados das partidas do Self-Play |
 | validation.json | Resultados agregados da avaliação reservada |
 | A/history.csv etc. | Métricas da qualificação de cada rede |
+| A/matches.csv etc. | Uma linha por partida: adversários, resultado, turnos jogados/sobrevividos, frutas, recompensa, passos e parâmetros |
+| self_play_matches.csv | Uma linha por participante em cada partida de Self-Play |
 | A/growth.csv etc. | Histórico de expansões e verificações de equivalência |
 | A/pruning.csv etc. | Tentativas de redução, parâmetros, avaliações e aceitação |
 | A/live.json etc. | Telemetria recente da qualificação |

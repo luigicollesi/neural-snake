@@ -202,6 +202,7 @@ def run_population(args,services,environments):
     state["arenas"] = [None,None]
     publish()
     history = output/"self_play.csv"
+    match_history = output/"self_play_matches.csv"
     frame_stamp = [float("-inf"),float("-inf")]
     def match_observer(arena,group):
         names=[agent_name(i) for i in group]
@@ -225,6 +226,22 @@ def run_population(args,services,environments):
                                  "".join(agent_name(i) for i in r["group"]),
                                  agent_name(r["winner"]) if r["winner"] is not None else "",
                                  r["turns"],r["occupancy"],r["full_board_draw"]])
+        with match_history.open("a",newline="",encoding="utf-8") as stream:
+            writer=csv.writer(stream)
+            if stream.tell()==0:
+                writer.writerow(["cycle","round","arena","model","opponents","outcome","turns_played","survived_turns","fruits_eaten","reward"])
+            for arena,r in enumerate(results,1):
+                for i in r["group"]:
+                    name=agent_name(i)
+                    others=" / ".join(agent_name(j) for j in r["group"] if j!=i)
+                    outcome="WIN" if r["winner"]==i else "DEATH" if i not in r["survivors"] else "DRAW"
+                    played=r["turns_played"][str(i)]
+                    survived=r["survived_turns"][str(i)]
+                    fruits=r["fruits_eaten"][str(i)]
+                    reward=r["rewards"][str(i)]
+                    writer.writerow([state["cycle"],state["round"],arena,name,others,outcome,played,survived,fruits,reward])
+                    print(f"[Self-Play] {name} | cycle {state['cycle']} round {state['round']} | {outcome} | "
+                          f"survived {survived}/{played} turns | fruits {fruits} | reward {reward:+.2f} | vs {others}",flush=True)
     # Seeds are independent from the qualification and held-out validation ranges.
     seed = args.seed+2**32
     trends=[RewardTrend(period=state["rounds"]) for _ in models]
@@ -392,6 +409,8 @@ class PopulationTelemetry(Telemetry):
         super().__init__(directory,None,goal=goal,opponent_names=names,record_replay=False)
         self.state,self.agent,self.publish_population,self.stop=state,agent,publish,stop
         self.highlights=highlights
+        self.match_log_label="Qualification"
+        self.match_log_model=agent["name"]
         self.recorder=None
         self.last_log=float("-inf")
         slots=state["players"]-1
@@ -441,13 +460,15 @@ class PopulationTelemetry(Telemetry):
                               streak=self.goal.streak,qualifying_wins=self.wins,
                               steps=self.completed_steps,ppo=ppo_metrics(self.model),reward_trend=self.trend.summary(),
                               trend_matches=min(len(self.trend.samples),self.trend.window),
-                              qualifying_win_rate=sum(x[0] for x in self.recent)/len(self.recent) if self.recent else None)
+                              qualifying_win_rate=sum(x[0] for x in self.recent)/len(self.recent) if self.recent else None,
+                              mean_survived_turns=sum(x[5] for x in self.recent)/len(self.recent) if self.recent else None,
+                              mean_fruits=sum(x[6] for x in self.recent)/len(self.recent) if self.recent else None)
             self.state["arenas"][0]=dict(group=[self.agent["name"]],board=self.board,
                                           occupancy=len({tuple(p) for s in self.board["snakes"] if s["alive"] for p in s["body"]})/self.board["size"]**2)
             self.publish_population()
             now=monotonic()
             if force or now-self.last_log>=2:
-                print(f"[Qualification] {self.agent['name']} | matches {self.goal.matches} | coverage {len(self.goal.covered)}/{self.goal.count} | streak {self.goal.streak}",flush=True)
+                print(f"[Qualification] {self.agent['name']} | matches {self.goal.matches} | coverage {len(self.goal.covered)}/{self.goal.count} | streak {self.goal.streak} | avg survived {self.agent['mean_survived_turns']} | avg fruits {self.agent['mean_fruits']}",flush=True)
                 self.last_log=now
 
 

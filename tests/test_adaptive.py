@@ -20,7 +20,9 @@ def test_stall_and_real_reward_components():
         tracker.record(-9.9,True)
     assert tracker.summary()==pytest.approx(dict(bonus=.1,loss=10,net=-9.9))
     assert not tracker.stalled(99)
+    assert tracker.decision=="waiting_steps"
     assert tracker.stalled(100)
+    assert tracker.decision=="stalled"
     assert not tracker.stalled(101)
     tracker.reset(100)
     for value in (-10,-9,-8):

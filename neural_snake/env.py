@@ -83,6 +83,8 @@ class SnakeEnv(gym.Env):
         terminated = died or won or self.game.full_board_draw
         truncated = self.game.finished and not terminated
         info = {"won": won, "died": died, "turns": self.game.turn,
+                "survived_turns": self.game.snakes[0].survived_turns,
+                "fruits_eaten": self.game.snakes[0].fruits_eaten,
                 "draw": truncated or self.game.full_board_draw, "lineup": self.lineup, "full_board_draw": self.game.full_board_draw}
         if self.track_board and (terminated or truncated):
             from .telemetry import snapshot
