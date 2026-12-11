@@ -1,0 +1,86 @@
+from collections import Counter
+from itertools import combinations
+import tempfile
+import zipfile
+
+import numpy as np
+import torch
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.logger import configure
+
+from neural_snake.game import Game, Snake
+from neural_snake.env import SnakeEnv
+from neural_snake.network import create_model
+from neural_snake.tournament import schedule
+from neural_snake.self_play import play_match, update_round
+from neural_snake.checkpoint import atomic_save, export_population
+
+
+def test_schedule_complete_and_disjoint():
+    for players in (2,4):
+        rounds=schedule(players,42)
+        assert len(rounds)==(3 if players==2 else 35)
+        groups=[]
+        for left,right in rounds:
+            assert len(left)==len(right)==players
+            assert set(left).isdisjoint(right)
+            assert set(left+right)==set(range(players*2))
+            groups.extend([tuple(sorted(left)),tuple(sorted(right))])
+        assert set(groups)==set(combinations(range(players*2),players))
+        assert len(set(groups))==len(groups)
+    assert schedule(2)==[((0,1),(2,3)),((0,2),(1,3)),((0,3),(1,2))]
+
+
+def test_full_board_terminal_preserves_rewards():
+    game=Game(size=7,players=2)
+    body_b=[(0,0),(1,0),(1,1),(0,1)]
+    free=(6,6)
+    head=(5,6)
+    body_a=[head]+[(x,y) for y in range(7) for x in range(7)
+                  if (x,y) not in body_b+[head,free]]
+    game.snakes=[Snake(body_a),Snake(body_b),Snake([],alive=False),Snake([],alive=False)]
+    game.food={free}
+    rewards=game.step([3,1,0,0])
+    assert game.finished and game.full_board_draw
+    assert game.occupancy==1 and game.winner is None
+    assert rewards==[0.1,0,0,0]
+
+
+def test_two_matches_learn_independently_after_round(tmp_path):
+    torch.set_num_threads(1)
+    env=make_vec_env(SnakeEnv,n_envs=1)
+    models=[create_model(env,[4],8,42+i) for i in range(4)]
+    for model in models:
+        model.set_logger(configure(folder=str(tmp_path),format_strings=[]))
+    before=[{k:v.clone() for k,v in m.policy.state_dict().items()} for m in models]
+    buffers={}
+    for group in schedule(2)[0]:
+        result,part=play_match(models,group,1,learn=True,max_turns=4)
+        buffers.update(part)
+        assert set(part)==set(group)
+        assert result["turns"]<=4
+    for m,weights in zip(models,before):
+        assert m.num_timesteps==0
+        assert all(torch.equal(v,m.policy.state_dict()[k]) for k,v in weights.items())
+    update_round(models,buffers)
+    for m in models:
+        assert m.num_timesteps>0 and m._n_updates>0
+        assert all(torch.isfinite(v).all() for v in m.policy.state_dict().values())
+    steps=[m.num_timesteps for m in models]
+    play_match(models,(0,1),2,learn=False,max_turns=3)
+    assert steps==[m.num_timesteps for m in models]
+    env.close()
+
+
+def test_population_export(tmp_path,monkeypatch):
+    volatile=tmp_path/"volatile"
+    volatile.mkdir()
+    monkeypatch.setattr(tempfile,"tempdir",str(volatile))
+    env=make_vec_env(SnakeEnv,n_envs=1)
+    for name in "ABCD":
+        atomic_save(create_model(env,[4],8,42),volatile/f"model_{name}.zip")
+    dest=export_population(volatile,tmp_path/"population.zip")
+    with zipfile.ZipFile(dest) as archive:
+        assert set(archive.namelist())=={f"model_{name}.zip" for name in "ABCD"}
+        assert archive.testzip() is None
+    env.close()

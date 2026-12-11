@@ -23,7 +23,7 @@ def read_json(path):
         return None
 
 
-def training_command(output, matches, seed, players, channels, features, resume="", opponents=(), validation=(), rounds=20):
+def training_command(output, matches, seed, players, channels, features, resume="", opponents=(), validation=(), rounds=20, population=False):
     widths = [int(x) for x in channels.split()]
     if (matches < 0 or not 0 <= seed <= 2**31-1 or players not in (2,4)
             or not 1 <= len(widths) <= 8 or any(not 1 <= x <= 256 for x in widths)
@@ -31,7 +31,9 @@ def training_command(output, matches, seed, players, channels, features, resume=
         raise ValueError("Invalid match configuration")
     from .rotation import validate_pools
     validate_pools(opponents, validation, players-1)
-    cmd = [sys.executable, "-u", "-m", "neural_snake.match_train",
+    if population and resume:
+        raise ValueError("Population training starts with independent new models; clear Resume model")
+    cmd = [sys.executable, "-u", "-m", "neural_snake.population" if population else "neural_snake.match_train",
            "--matches", str(matches), "--seed", str(seed), "--players", str(players),
            "--channels", *map(str, widths), "--features", str(features),
            "--validation-rounds", str(rounds), "--output", str(output)]
@@ -49,6 +51,8 @@ class Dashboard:
         self.root = root
         self.process = None
         self.directory = None
+        self.population_data = None
+        self.population_history = []
         self.workspace = tempfile.TemporaryDirectory(prefix="neural-snake-")
         self.exported = False
         self.opponents = ()
@@ -95,6 +99,8 @@ class Dashboard:
         self.start_button.grid(row=1, column=6, padx=5)
         self.stop_button = ttk.Button(controls, text="Stop & save", command=self.stop, state="disabled")
         self.stop_button.grid(row=1, column=7, padx=5)
+        self.population_mode = tk.BooleanVar(value=True)
+        ttk.Checkbutton(outer, text='Population training (4 or 8 models)', variable=self.population_mode).pack(anchor='w')
         self.resume = tk.StringVar()
         paths = ttk.Frame(outer)
         paths.pack(fill="x", pady=4)
@@ -206,6 +212,7 @@ class Dashboard:
 
     def has_checkpoint(self):
         return self.directory is not None and (
+            any(self.directory.glob('model_*.zip')) or
             (self.directory / "model.zip").is_file() or
             any((self.directory / "checkpoints").glob("ppo_*_steps.zip")))
 
@@ -219,7 +226,11 @@ class Dashboard:
     def export_model(self):
         if self.process is not None or not self.has_checkpoint():
             return
-        from .checkpoint import recover, export_checkpoint
+        from .checkpoint import recover, export_checkpoint, export_population
+        members = sorted(self.directory.glob("model_*.zip"))
+        if members:
+            self.export_members(members)
+            return
         destination = filedialog.asksaveasfilename(
             title="Export model to permanent storage",
             initialdir=str(Path.home()), initialfile="neural-snake-model.zip",
@@ -237,6 +248,35 @@ class Dashboard:
         self.log.set(f"Exported to {saved}")
         messagebox.showinfo("Model exported", f"Saved to:\n{saved}")
 
+    def export_members(self, members):
+        from .checkpoint import export_checkpoint, export_population
+        window = tk.Toplevel(self.root)
+        window.title("Export population")
+        window.transient(self.root)
+        window.grab_set()
+        ttk.Label(window,text="Export all models and reports, or one checkpoint").pack(padx=12,pady=8)
+        choice = tk.StringVar(value="All models")
+        ttk.Combobox(window,textvariable=choice,values=["All models", *[p.name for p in members]],state="readonly").pack(padx=12,pady=6)
+        def save():
+            all_models = choice.get()=="All models"
+            name = "neural-snake-population.zip" if all_models else choice.get()
+            destination = filedialog.asksaveasfilename(parent=window,title="Permanent export",
+                initialdir=str(Path.home()),initialfile=name,defaultextension=".zip",
+                filetypes=[("ZIP archive","*.zip")])
+            if not destination:
+                return
+            try:
+                saved = export_population(self.directory,destination) if all_models else export_checkpoint(self.directory/name,destination)
+            except (OSError,ValueError) as exc:
+                messagebox.showerror("Export failed",str(exc),parent=window)
+                return
+            if all_models:
+                self.exported = True
+            self.log.set(f"Exported to {saved}")
+            window.destroy()
+            messagebox.showinfo("Export complete",str(saved))
+        ttk.Button(window,text="Export",command=save).pack(padx=12,pady=10)
+
     def start(self):
         if self.process is not None or not self.confirm_unsaved():
             return
@@ -249,7 +289,7 @@ class Dashboard:
                                    int(self.inputs["Seed"].get()), 2 if self.players.get()=="1x1" else 4,
                                    self.inputs["CNN widths"].get(), int(self.inputs["Dense"].get()),
                                    self.resume.get().strip(), training, validation,
-                                   int(self.inputs["Validation rounds"].get()))
+                                   int(self.inputs["Validation rounds"].get()), self.population_mode.get())
             if self.resume.get().strip() and not Path(self.resume.get().strip()).is_file():
                 raise ValueError("Resume checkpoint does not exist")
             if any(not Path(p).is_file() for p in self.opponents):
@@ -257,6 +297,8 @@ class Dashboard:
             with (output / "train.log").open("w", encoding="utf-8") as stream:
                 self.process = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT)
             self.directory = output
+            self.population_data = None
+            self.population_history = []
             self.exported = False
             self.export_button.configure(state="disabled")
             self.data = self.replay = self.history_stamp = self.replay_stamp = None
@@ -289,7 +331,10 @@ class Dashboard:
     def poll(self):
         try:
             if self.directory:
-                data = read_json(self.directory / "live.json")
+                population = read_json(self.directory / "population.json")
+                if population:
+                    self.poll_population(population)
+                data = None if population else read_json(self.directory / "live.json")
                 if data:
                     self.data = data
                     steps = data["steps"]-data["initial_steps"]
@@ -329,13 +374,16 @@ class Dashboard:
                         with path.open(encoding="utf-8", newline="") as stream:
                             self.history = list(deque(csv.DictReader(stream), maxlen=600))
                         self.history_stamp = stamp
-                self.draw_charts()
+                if not population:
+                    self.draw_charts()
             if self.process is not None and self.process.poll() is not None:
                 code = self.process.returncode
                 self.process = None
                 self.start_button.configure(state="normal")
                 self.stop_button.configure(state="disabled")
-                if code == 0 and (self.directory / "model.zip").is_file():
+                if code == 0 and self.population_data:
+                    self.status.set(f"Population: {self.population_data.get('reason') or self.population_data['phase']} — export models")
+                elif code == 0 and (self.directory / "model.zip").is_file():
                     stopped = (self.directory / "stop.request").exists()
                     self.status.set("Stopped safely — model saved" if stopped else "Training and validation completed — model saved")
                     if self.data and self.data.get("status") == "validation_interrupted":
@@ -348,7 +396,104 @@ class Dashboard:
         finally:
             self.root.after(250, self.poll)
 
+    def poll_population(self, data):
+        self.population_data = data
+        phase = data["phase"]
+        agents = data["agents"]
+        qualified = sum(a["status"]=="qualified" for a in agents)
+        self.status.set(f"Population: {phase} | {data['elapsed_seconds']:.0f}s | {data.get('reason') or ''}")
+        self.detail.set(f"Qualified {qualified}/{len(agents)}  |  Active: {data.get('active_agent') or 'population'}")
+        self.metrics.set(f"Cycle {data['cycle']}  |  Round {data['round']}/{data['rounds']}  |  Self-play matches {sum(a['self_matches'] for a in agents)//data['players']}")
+        verification = data.get("verification")
+        if phase=="qualification":
+            progress = qualified/len(agents)
+        elif verification:
+            progress = verification["passed"]/verification["total"]
+            self.detail.set(f"Frozen verification: {verification['passed']}/{verification['total']} full-board draws")
+        else:
+            progress = data["round"]/data["rounds"]
+        self.progress["value"] = 100*progress
+        path=self.directory/"self_play.csv"
+        if path.exists():
+            stamp=path.stat().st_mtime_ns
+            if stamp!=self.history_stamp:
+                with path.open(encoding="utf-8",newline="") as stream:
+                    self.population_history=list(deque(csv.DictReader(stream),maxlen=600))
+                self.history_stamp=stamp
+        self.draw_population_charts()
+
+    def draw_population_charts(self):
+        data=self.population_data
+        agents=data["agents"]
+        for canvas in self.chart_canvases:
+            canvas.delete("all")
+        canvas=self.chart_canvases[0]
+        w,h=canvas.winfo_width(),canvas.winfo_height()
+        canvas.create_text(10,8,anchor="nw",text="Qualification coverage (current consecutive streak)",fill=TEXT)
+        for i,a in enumerate(agents):
+            x=15+i*(w-30)/len(agents)
+            bar=max(1,(w-30)/len(agents)-10)
+            val=a["covered"]/max(1,data["opponent_count"])
+            canvas.create_rectangle(x,30,x+bar, h-24,fill="#253342",outline="")
+            canvas.create_rectangle(x,h-24-(h-54)*val,x+bar,h-24,fill=COLORS[i%4],outline="")
+            canvas.create_text(x+bar/2,h-12,text=a["name"],fill=TEXT)
+        canvas=self.chart_canvases[1]
+        w,h=canvas.winfo_width(),canvas.winfo_height()
+        canvas.create_text(10,8,anchor="nw",text="Final board occupancy · last 600 matches",fill=TEXT)
+        points=[]
+        for row in self.population_history:
+            try:
+                points.append(float(row["occupancy"]))
+            except (TypeError,ValueError):
+                pass
+        canvas.create_line(15,30,w-15,30,fill="#48d597",dash=(3,3))
+        coords=[v for i,p in enumerate(points) for v in (15+i*(w-30)/max(1,len(points)-1),h-15-p*(h-45))]
+        if len(coords)>=4:
+            canvas.create_line(*coords,fill=COLORS[1],width=2)
+        for canvas,key,title in [(self.chart_canvases[2],"wins","Self-play win rate"),
+                                  (self.chart_canvases[3],"full_draws","Full-board draw rate")]:
+            w,h=canvas.winfo_width(),canvas.winfo_height()
+            canvas.create_text(10,8,anchor="nw",text=title,fill=TEXT)
+            for i,a in enumerate(agents):
+                x=15+i*(w-30)/len(agents)
+                bar=max(1,(w-30)/len(agents)-10)
+                val=a[key]/max(1,a["self_matches"])
+                canvas.create_rectangle(x,30,x+bar,h-24,fill="#253342",outline="")
+                canvas.create_rectangle(x,h-24-(h-54)*val,x+bar,h-24,fill=COLORS[i%4],outline="")
+                canvas.create_text(x+bar/2,h-12,text=a["name"],fill=TEXT)
+
+    def render_population(self):
+        canvas=self.board
+        canvas.delete("all")
+        w,h=canvas.winfo_width(),canvas.winfo_height()
+        arenas=self.population_data["arenas"]
+        active=[a for a in arenas if a]
+        for index,arena in enumerate(active):
+            board=arena["board"]
+            n=board["size"]
+            height=h/max(1,len(active))
+            cell=max(1,min((w-18)/n,(height-32)/n))
+            ox=(w-cell*n)/2
+            oy=index*height+24
+            canvas.create_text(w/2,index*height+12,text=f"Arena {index+1}: {' × '.join(arena['group'])} | Turn {board['turn']} | {arena['occupancy']:.1%}",fill=TEXT)
+            for y in range(n):
+                for x in range(n):
+                    a,b=ox+x*cell,oy+y*cell
+                    canvas.create_rectangle(a+.5,b+.5,a+cell-.5,b+cell-.5,fill="#253342",outline="")
+            for x,y in board["food"]:
+                a,b=ox+x*cell,oy+y*cell
+                canvas.create_oval(a+cell*.2,b+cell*.2,a+cell*.8,b+cell*.8,fill="#f56b68",outline="")
+            for i,snake in enumerate(board["snakes"]):
+                if snake["alive"]:
+                    for j,(x,y) in enumerate(snake["body"]):
+                        a,b=ox+x*cell,oy+y*cell
+                        canvas.create_rectangle(a+1,b+1,a+cell-1,b+cell-1,fill=COLORS[i],outline="#ffffff" if j==0 else "")
+
     def render_board(self):
+        if self.population_data:
+            self.render_population()
+            self.root.after(250,self.render_board)
+            return
         board = self.data.get("board") if self.data else None
         if self.mode.get() == "replay" and self.replay:
             board = self.replay[self.frame_index]

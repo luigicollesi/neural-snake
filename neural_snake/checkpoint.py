@@ -79,6 +79,37 @@ def export_checkpoint(source, destination):
     return destination
 
 
+def export_population(source, destination):
+    """Export all saved population members and reports in one portable archive."""
+    source, destination = Path(source), Path(destination).expanduser().resolve()
+    if destination.is_relative_to(Path(tempfile.gettempdir()).resolve()):
+        raise ValueError("Choose a destination outside temporary storage")
+    if destination.suffix.lower() != ".zip":
+        raise ValueError("Choose a .zip archive")
+    models = sorted(source.glob("model_*.zip"))
+    if not models or not all(valid_zip(p) for p in models):
+        raise ValueError("Population contains missing or invalid checkpoints")
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".neural-snake-",
+                                     suffix=".partial", delete=False) as stream:
+        staged = Path(stream.name)
+    try:
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for p in models:
+                archive.write(p,p.name)
+            for p in (source/"population.json", source/"validation.json", source/"self_play.csv"):
+                if p.is_file():
+                    archive.write(p,p.name)
+            for p in sorted(source.glob("*/history.csv")):
+                archive.write(p,p.relative_to(source))
+        with zipfile.ZipFile(staged) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("Population export integrity check failed")
+        staged.replace(destination)
+    finally:
+        staged.unlink(missing_ok=True)
+    return destination
+
+
 class UpdatedCheckpoint(BaseCallback):
     """At rollout start the preceding PPO update has already completed."""
 
