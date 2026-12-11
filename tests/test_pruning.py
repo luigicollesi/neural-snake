@@ -35,7 +35,7 @@ def test_paired_audit_rejects_any_integral_loss(tmp_path,monkeypatch):
     assert calls==[candidate]*800
 
 
-@pytest.mark.parametrize("rollback",[False,True])
+@pytest.mark.parametrize("rollback",[False,True,"audit"])
 def test_sequential_pruning_and_rollback(tmp_path,monkeypatch,rollback):
     models=[SimpleNamespace(width=2,num_timesteps=0,tag=i) for i in range(4)]
     state=dict(players=2,rounds=3,agents=[dict(name=n) for n in "ABCD"])
@@ -55,7 +55,12 @@ def test_sequential_pruning_and_rollback(tmp_path,monkeypatch,rollback):
         return True
     monkeypatch.setattr(pruning,"screen",screen)
     monkeypatch.setattr(pruning,"audit",lambda *a:dict(accepted=True,tested=800,lower_bound=-.004))
-    monkeypatch.setattr(pruning,"integral",lambda models,*a:int(not rollback or all(m.width==2 for m in models)))
+    calls=0
+    def integral(models,*a):
+        nonlocal calls
+        calls+=1
+        return int(not rollback or (rollback=="audit" and calls<=6) or all(m.width==2 for m in models))
+    monkeypatch.setattr(pruning,"integral",integral)
     monkeypatch.setattr(pruning.PPO,"load",lambda p,**k:original[ord(p.stem[-1])-65])
     assert pruning.prune_population(models,state,tmp_path,lambda:None,tmp_path/"stop",42)
     assert seen==[[2,2,2,2],[1,2,2,2],[1,1,2,2],[1,1,1,2]]

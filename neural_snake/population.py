@@ -372,17 +372,24 @@ class PopulationTelemetry(Telemetry):
         self.last_log=float("-inf")
         slots=state["players"]-1
         self.trend=RewardTrend(period=goal.count//gcd(goal.count,slots))
+        self.skip_mixed_episode=False
 
     def after_update(self,model):
         if not self.stop.exists():
-            maybe_expand(model,self.trend,self.agent,self.directory,"qualification",
+            expanded=maybe_expand(model,self.trend,self.agent,self.directory,"qualification",
                          (self.state["seed"]+model.num_timesteps+ord(self.agent["name"]))%2**31)
+            if expanded:
+                # The next terminal reward may span the old and new policy.
+                self.skip_mixed_episode=not bool(model._last_episode_starts[0])
 
     def _on_step(self):
         info=self.locals["infos"][0]
         previous=self.board
         if "episode" in info:
-            self.trend.record(info["episode"]["r"],info["died"])
+            if self.skip_mixed_episode:
+                self.skip_mixed_episode=False
+            else:
+                self.trend.record(info["episode"]["r"],info["died"])
         # DummyVecEnv resets automatically; terminal_board is the real event frame.
         result=super()._on_step()
         if self.recorder is None:

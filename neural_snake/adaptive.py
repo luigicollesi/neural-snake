@@ -69,9 +69,15 @@ class RewardTrend:
         rows=list(self.samples)
         a,b,c=(self.mean(rows[i:i+self.window]) for i in range(0,len(rows),self.window))
         def slow(old,new):
-            return (new["net"]-old["net"]<MIN_NET_GAIN and
-                    new["bonus"]-old["bonus"]<MIN_BONUS_GAIN and
-                    old["loss"]-new["loss"]<MIN_LOSS_REDUCTION)
+            net=new["net"]-old["net"]
+            bonus=new["bonus"]-old["bonus"]
+            loss=old["loss"]-new["loss"]
+            # Component improvements only count if the other component does
+            # not deteriorate enough to offset them.
+            improving=(net>=MIN_NET_GAIN or
+                       (bonus>=MIN_BONUS_GAIN and loss>-MIN_LOSS_REDUCTION and net>=0) or
+                       (loss>=MIN_LOSS_REDUCTION and bonus>-MIN_BONUS_GAIN and net>=0))
+            return not improving
         return slow(a,b) and slow(b,c)
 
     def reset(self, steps):

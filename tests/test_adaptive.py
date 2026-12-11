@@ -112,3 +112,11 @@ def test_balanced_growth_preserves_outputs_and_adds_independent_weights():
             assert any(not torch.equal(weights[:,i],weights[:,j]) for i in duplicates)
     finally:
         env.close()
+
+
+def test_more_bonus_does_not_hide_larger_penalties():
+    tracker=RewardTrend(window=100,min_steps=1)
+    for deaths,fruits in ((10,1),(20,3),(30,5)):
+        for i in range(100):
+            tracker.record(fruits*.1-(10 if i<deaths else 0),i<deaths)
+    assert tracker.stalled(1000)
