@@ -64,6 +64,47 @@ def test_four_method_experiment_equal_steps_and_checkpoints(tmp_path,monkeypatch
     assert a._n_updates==c._n_updates
     for key,value in a.policy.state_dict().items():
         torch.testing.assert_close(value,c.policy.state_dict()[key],rtol=1e-5,atol=1e-7)
+    # Use the actual mixed-algorithm export, then load the exported artifacts.
+    import hashlib
+    import zipfile
+    from neural_snake import checkpoint, export, evaluate
+    from neural_snake.env import SnakeEnv
+    from neural_snake.network import frozen_pool
+    # tmp_path is a deliberate permanent-destination stand-in for this test.
+    monkeypatch.setattr(checkpoint.tempfile,"gettempdir",lambda:str(tmp_path/"volatile"))
+    destination=checkpoint.export_population(tmp_path,tmp_path/"experiment.zip")
+    extracted=tmp_path/"extracted"
+    extracted.mkdir()
+    with zipfile.ZipFile(destination) as archive:
+        assert archive.testzip() is None
+        manifest=json.loads(archive.read("checkpoint_manifest.json"))
+        assert "comparison.csv" in archive.namelist()
+        for name,meta in manifest.items():
+            payload=archive.read(name)
+            assert hashlib.sha256(payload).hexdigest()==meta["sha256"]
+            assert meta["steps"]==64
+            (extracted/name).write_bytes(payload)
+            restored=load_model(extracted/name)
+            assert restored.num_timesteps==64
+            assert meta["algorithm"]==("double_dqn" if name=="model_D.zip" else "ppo")
+    path=extracted/"model_D.zip"
+    restored=load_model(path)
+    env=SnakeEnv(players=2,max_turns=8)
+    try:
+        result=evaluate.play_episode(restored,env,seed=12)
+        assert result["turns"]<=8 and np.isfinite(result["reward"])
+        obs,_=env.reset(seed=13)
+        opponents=frozen_pool([extracted/"model_A.zip",path])
+        assert all(int(opponent(obs)) in range(4) for opponent in opponents)
+        target=extracted/"q_network.pt"
+        monkeypatch.setattr("sys.argv",["export",str(path),str(target)])
+        export.main()
+        traced=torch.jit.load(str(target))
+        tensor=torch.from_numpy(obs[None])
+        with torch.no_grad():
+            torch.testing.assert_close(traced(tensor),restored.q_net(tensor))
+    finally:
+        env.close()
 
 
 

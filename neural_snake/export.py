@@ -1,4 +1,4 @@
-"""Export the actor alone: input is a batch of raw float32 observations."""
+"""Export inference only: PPO logits or Double DQN Q-values from raw float32 observations."""
 import argparse
 from pathlib import Path
 import torch

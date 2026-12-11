@@ -33,6 +33,9 @@ def policy_kwargs(channels, features):
 def create_model(env, channels, features, seed, resume=None, verbose=0):
     """Create the same PPO policy for step-based and match-based training."""
     if resume:
+        from .checkpoint import checkpoint_algorithm
+        if checkpoint_algorithm(resume)!="ppo":
+            raise ValueError("PPO training cannot resume a Double DQN checkpoint")
         return PPO.load(resume, env=env, device="cpu", seed=seed)
     return PPO("CnnPolicy", env, device="cpu", seed=seed, verbose=verbose,
                n_steps=256, batch_size=128 if getattr(env, 'num_envs', 1) > 1 else 64,

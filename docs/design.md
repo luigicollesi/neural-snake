@@ -67,3 +67,7 @@ As variáveis ppo em population.json e as colunas de history.csv incluem os diag
 6. Medir parâmetros, latência de inferência unitária, memória e desempenho antes/depois da exportação do Actor no hardware de destino.
 
 O CI é uma proteção contra regressões de implementação, não uma prova de convergência. Os workflows de treino e resize são manuais e limitados; não há reenvio automático de jobs infinitos. Consulte as referências científicas no README.
+
+### Comparação experimental 1×1
+
+O worker experimental mantém ambientes e estados de aleatoriedade independentes, alternando blocos de igual quantidade de transições. A parada manual encerra a rotação completa; em caso de falha externa, permanecem disponíveis os últimos checkpoints válidos, potencialmente de orçamentos distintos. A gravação experimental valida, antes da substituição atômica, a classe do algoritmo, contador de passos e de atualizações, parâmetros, estado do otimizador e inferência determinística após recarregamento. O manifesto de exportação contém SHA-256 e o algoritmo de cada arquivo. O modelo Double DQN possui rede online e rede-alvo, e as contagens de parâmetros da interface referem-se à rede online. O replay persiste na sessão, mas não é incluído no ZIP: os arquivos são utilizáveis em inferência e como adversários congelados, não representam uma retomada integral do experimento. A poda e a retomada PPO não aceitam Double DQN.
