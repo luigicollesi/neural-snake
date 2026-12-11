@@ -249,7 +249,7 @@ class Dashboard:
         messagebox.showinfo("Model exported", f"Saved to:\n{saved}")
 
     def export_members(self, members):
-        from .checkpoint import export_checkpoint, export_population
+        from .checkpoint import export_checkpoint, export_population, population_checkpoint
         window = tk.Toplevel(self.root)
         window.title("Export population")
         window.transient(self.root)
@@ -266,7 +266,7 @@ class Dashboard:
             if not destination:
                 return
             try:
-                saved = export_population(self.directory,destination) if all_models else export_checkpoint(self.directory/name,destination)
+                saved = export_population(self.directory,destination) if all_models else export_checkpoint(population_checkpoint(self.directory,name),destination)
             except (OSError,ValueError) as exc:
                 messagebox.showerror("Export failed",str(exc),parent=window)
                 return
@@ -401,12 +401,18 @@ class Dashboard:
         phase = data["phase"]
         agents = data["agents"]
         qualified = sum(a["status"]=="qualified" for a in agents)
-        self.status.set(f"Population: {phase} | {data['elapsed_seconds']:.0f}s | {data.get('reason') or ''}")
+        if self.process is not None and not (self.directory/"stop.request").exists():
+            self.status.set(f"Population: {phase} | {data['elapsed_seconds']:.0f}s | {data.get('reason') or ''}")
         self.detail.set(f"Qualified {qualified}/{len(agents)}  |  Active: {data.get('active_agent') or 'population'}")
         self.metrics.set(f"Cycle {data['cycle']}  |  Round {data['round']}/{data['rounds']}  |  Self-play matches {sum(a['self_matches'] for a in agents)//data['players']}")
         verification = data.get("verification")
         if phase=="qualification":
             progress = qualified/len(agents)
+        elif phase=="validation":
+            reports=read_json(self.directory/"validation.json") or {}
+            complete=sum(r["complete"] for r in reports.values())
+            progress=complete/len(agents)
+            self.detail.set(f"Held-out validation: {complete}/{len(agents)} models complete")
         elif verification:
             progress = verification["passed"]/verification["total"]
             self.detail.set(f"Frozen verification: {verification['passed']}/{verification['total']} full-board draws")

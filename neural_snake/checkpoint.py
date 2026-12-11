@@ -1,5 +1,6 @@
 """Recover and save PPO checkpoints without counting unfinished rollouts."""
 import argparse
+import json
 from pathlib import Path
 import re
 import shutil
@@ -79,6 +80,35 @@ def export_checkpoint(source, destination):
     return destination
 
 
+def checkpoint_steps(path):
+    """Read the recorded step counter without deserializing policy objects."""
+    if not valid_zip(path):
+        raise ValueError(f"Invalid checkpoint: {path}")
+    with zipfile.ZipFile(path) as archive:
+        steps = json.loads(archive.read("data"))["num_timesteps"]
+    if not isinstance(steps,int) or steps<0:
+        raise ValueError(f"Invalid checkpoint step count: {path}")
+    return steps
+
+
+def population_checkpoint(directory, name):
+    """Prefer the most recent complete archive, including qualification recovery."""
+    directory=Path(directory)
+    if not re.fullmatch(r"model_[A-H]\.zip",name):
+        raise ValueError("Invalid population member name")
+    member=name[6]
+    candidates=[directory/name, *(directory/member/"checkpoints").glob("ppo_*_steps.zip")]
+    valid=[]
+    for path in candidates:
+        try:
+            valid.append((checkpoint_steps(path),path))
+        except (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile):
+            continue
+    if not valid:
+        raise ValueError(f"No valid checkpoint for {name}")
+    return max(valid,key=lambda item:item[0])[1]
+
+
 def export_population(source, destination):
     """Export all saved population members and reports in one portable archive."""
     source, destination = Path(source), Path(destination).expanduser().resolve()
@@ -86,16 +116,25 @@ def export_population(source, destination):
         raise ValueError("Choose a destination outside temporary storage")
     if destination.suffix.lower() != ".zip":
         raise ValueError("Choose a .zip archive")
-    models = sorted(source.glob("model_*.zip"))
-    if not models or not all(valid_zip(p) for p in models):
-        raise ValueError("Population contains missing or invalid checkpoints")
+    state_path=source/"population.json"
+    if not state_path.is_file():
+        raise ValueError("Missing population manifest")
+    state=json.loads(state_path.read_text(encoding="utf-8"))
+    players=state["players"]
+    if players not in (2,4):
+        raise ValueError("Invalid population size")
+    names=[f"model_{chr(65+i)}.zip" for i in range(2*players)]
+    models=[(name,population_checkpoint(source,name)) for name in names]
+    provenance={name:{"steps":checkpoint_steps(p),"source":str(p.relative_to(source))}
+                for name,p in models}
     with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".neural-snake-",
                                      suffix=".partial", delete=False) as stream:
         staged = Path(stream.name)
     try:
         with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for p in models:
-                archive.write(p,p.name)
+            for name,p in models:
+                archive.write(p,name)
+            archive.writestr('checkpoint_manifest.json',json.dumps(provenance,indent=2))
             for p in (source/"population.json", source/"validation.json", source/"self_play.csv"):
                 if p.is_file():
                     archive.write(p,p.name)

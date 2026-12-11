@@ -3,6 +3,7 @@ import tempfile
 import zipfile
 
 import pytest
+import json
 import torch
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.logger import configure
@@ -12,7 +13,7 @@ from neural_snake.env import SnakeEnv
 from neural_snake.network import create_model
 from neural_snake.tournament import schedule
 from neural_snake.self_play import play_match, update_round
-from neural_snake.checkpoint import atomic_save, export_population
+from neural_snake.checkpoint import atomic_save, export_population, population_checkpoint
 
 
 def test_schedule_complete_and_disjoint():
@@ -81,8 +82,38 @@ def test_population_export(tmp_path,monkeypatch):
     env=make_vec_env(SnakeEnv,n_envs=1)
     for name in "ABCD":
         atomic_save(create_model(env,[4],8,42),volatile/f"model_{name}.zip")
+    (volatile/"population.json").write_text(json.dumps({"players":2}))
     dest=export_population(volatile,tmp_path/"population.zip")
     with zipfile.ZipFile(dest) as archive:
-        assert set(archive.namelist())=={f"model_{name}.zip" for name in "ABCD"}
+        assert set(archive.namelist())=={f"model_{name}.zip" for name in "ABCD"} | {"population.json","checkpoint_manifest.json"}
         assert archive.testzip() is None
+    env.close()
+
+
+def test_population_export_recovers_latest_and_rejects_missing(tmp_path,monkeypatch):
+    volatile=tmp_path/"volatile"
+    volatile.mkdir()
+    monkeypatch.setattr(tempfile,"tempdir",str(volatile))
+    torch.set_num_threads(1)
+    env=make_vec_env(SnakeEnv,n_envs=1)
+    model=create_model(env,[4],8,42)
+    (volatile/"population.json").write_text(json.dumps({"players":2}))
+    for name in "ABC":
+        atomic_save(model,volatile/f"model_{name}.zip")
+    model.num_timesteps=256
+    latest=volatile/"A/checkpoints/ppo_256_steps.zip"
+    atomic_save(model,latest)
+    latest.with_name("ppo_512_steps.zip").write_bytes(b"broken")
+    assert population_checkpoint(volatile,"model_A.zip")==latest
+    destination=tmp_path/"population.zip"
+    with pytest.raises(ValueError,match="model_D"):
+        export_population(volatile,destination)
+    assert not destination.exists()
+    atomic_save(model,volatile/"model_D.zip")
+    export_population(volatile,destination)
+    with zipfile.ZipFile(destination) as archive:
+        assert archive.read("model_A.zip")==latest.read_bytes()
+        manifest=json.loads(archive.read("checkpoint_manifest.json"))
+        assert manifest["model_A.zip"]["steps"]==256
+        assert manifest["model_B.zip"]["steps"]==0
     env.close()
