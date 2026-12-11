@@ -127,6 +127,9 @@ def export_population(source, destination):
     models=[(name,population_checkpoint(source,name)) for name in names]
     provenance={name:{"steps":checkpoint_steps(p),"source":str(p.relative_to(source))}
                 for name,p in models}
+    if state.get("experiment"):
+        for name in names:
+            provenance[name]["algorithm"]="double_dqn" if name=="model_D.zip" else "ppo"
     with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".neural-snake-",
                                      suffix=".partial", delete=False) as stream:
         staged = Path(stream.name)
@@ -135,7 +138,7 @@ def export_population(source, destination):
             for name,p in models:
                 archive.write(p,name)
             archive.writestr('checkpoint_manifest.json',json.dumps(provenance,indent=2))
-            for p in (source/"population.json", source/"rewards.json", source/"validation.json", source/"self_play.csv", source/"self_play_matches.csv"):
+            for p in (source/"population.json", source/"rewards.json", source/"validation.json", source/"self_play.csv", source/"self_play_matches.csv", source/"comparison.csv"):
                 if p.is_file():
                     archive.write(p,p.name)
             for p in sorted([*source.glob("*/history.csv"),*source.glob("*/matches.csv"),*source.glob("*/growth.csv"),*source.glob("*/batch_schedule.csv"),*source.glob("*/pruning.csv")]):

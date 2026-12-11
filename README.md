@@ -592,6 +592,27 @@ O ZIP da população contém os ZIPs individuais, o manifesto checkpoint_manifes
 
 Os ZIPs individuais preservam a política e o otimizador. A exportação do Actor para TorchScript é separada e apropriada para inferência, não para retomar o PPO.
 
+## Comparação experimental de algoritmos (1×1)
+
+Selecione **Experimento 1x1** na interface para acompanhar quatro métodos no mesmo painel, independentemente da qualificação populacional:
+
+| Rede | Método |
+| --- | --- |
+| A | PPO com coletor do projeto, Critic com coeficiente 0,5 |
+| B | Mesmo PPO, coeficiente do Critic reduzido para 0,1 |
+| C | PPO com coleta e treinamento nativos do Stable-Baselines3 |
+| D | Double DQN com replay uniforme e rede-alvo |
+
+O orçamento padrão é de 65.536 transições por rede, intercaladas em blocos de 256 (uma rede executa por vez). Os três PPOs usam lotes fixos de 32 para isolar as diferenças entre Critic e coletor. Não há crescimento, promoção de lote, poda ou requisito de vitórias consecutivas nesse modo. O Double DQN utiliza a mesma CNN como extrator, quatro valores Q, replay de 8.192 transições, início da otimização após 512 transições, minibatch 32, atualização a cada quatro transições, rede-alvo sincronizada a cada 512 e exploração epsilon-greedy de 1 a 0,05 na primeira metade do orçamento. A seleção da ação do alvo usa a rede online e a avaliação usa a rede-alvo ([van Hasselt et al., 2016](https://arxiv.org/abs/1509.06461)); não é DQN convencional nem replay priorizado.
+
+Cada rede possui seu próprio ambiente e instâncias de adversários automáticos, para preservar partidas em andamento durante a rotação. Endpoints manuais não são aceitos; checkpoints locais congelados são permitidos. A preparação pode consumir mais memória que a qualificação normal. Todas as redes recebem o mesmo perfil de recompensas e seed inicial; episódios podem divergir conforme as ações. A interface exibe taxa de vitória recente, sobrevivência, frutas, saldo e curvas por transições. A comparação de treino não substitui avaliação congelada independente com múltiplas seeds.
+
+`comparison.csv`, os históricos e os quatro checkpoints são exportáveis. O checkpoint D deve ser carregado com `neural_snake.double_dqn.DoubleDQN.load`, não com PPO. O replay é mantido entre blocos da sessão, mas não é exportado; o ZIP D não permite retomada exata do experimento. Os utilitários de redimensionamento e poda permanecem exclusivos para PPO.
+
+```bash
+python -m neural_snake.experiment --opponent battlesnake:snek@auto --opponent battlesnake:snork@auto --steps 65536 --output runs/experiment
+```
+
 ## Experimentos por linha de comando
 
 O modo desktop é o fluxo completo automático. As ferramentas CLI também permitem experiências menores e controladas, com novos diretórios de saída para não sobrescrever modelos.

@@ -57,6 +57,20 @@ def population_command(output, players, opponents, validation, seed, reward_path
     return cmd
 
 
+def experiment_command(output, opponents, seed, reward_path):
+    # Validate lightweight input in the UI; import learning code in the worker.
+    from .opponents import parse_external
+    if len(opponents)<2 or len(set(map(str,opponents)))!=len(opponents):
+        raise ValueError("Selecione pelo menos dois adversários distintos de treino")
+    if any((ext:=parse_external(ref)) and ext[1]!="auto" for ref in opponents):
+        raise ValueError("O experimento exige adversários automáticos ou checkpoints locais")
+    cmd=[sys.executable,"-u","-m","neural_snake.experiment","--seed",str(seed),"--output",str(output),
+         "--reward-config",str(reward_path)]
+    for ref in opponents:
+        cmd.extend(("--opponent",str(ref)))
+    return cmd
+
+
 def recent_occupancy(path, limit=600):
     """Read only a bounded tail of the append-only CSV, never its whole history."""
     with path.open("rb") as stream:
@@ -110,6 +124,8 @@ def phase_progress(data, reports):
         return setup.get("done",0),setup.get("total",0),"Etapas de preparação"
     if phase=="initialization":
         return data.get("initialized",0),len(agents),"Redes inicializadas e salvas"
+    if phase=="experiment":
+        return sum(a.get("steps",0) for a in agents),data["budget"]*len(agents),"Transições do experimento"
     if phase=="qualification":
         count=data.get("opponent_count",0)
         if count:
@@ -142,6 +158,8 @@ def member_progress(data,agent):
         return "Aguardando"
     if phase=="initialization":
         return "100% · pronta" if ord(agent["name"])-65<data.get("initialized",0) else "0% · aguardando"
+    if data.get("experiment") and phase in ("experiment","completed","stopped"):
+        return f"{agent.get('steps',0):,}/{data['budget']:,}"
     if phase=="qualification":
         count=data.get("opponent_count",0)
         done=count if agent["status"]=="qualified" else agent.get("covered",0)
@@ -251,7 +269,7 @@ class Dashboard:
         controls=ttk.Frame(outer)
         controls.pack(fill="x",pady=(12,8))
         self.players=tk.StringVar(value="1x1")
-        self.mode_select=ttk.Combobox(controls,textvariable=self.players,values=("1x1","Battle Royale"),state="readonly",width=16)
+        self.mode_select=ttk.Combobox(controls,textvariable=self.players,values=("1x1","Battle Royale","Experimento 1x1"),state="readonly",width=18)
         self.mode_select.pack(side="left")
         self.mode_select.bind("<<ComboboxSelected>>",lambda event:self.refresh_idle())
         self.library_button=ttk.Button(controls,text="Adversários",command=self.edit_catalogue)
@@ -313,7 +331,8 @@ class Dashboard:
         self.table.pack(fill="x")
         for i,color in enumerate(COLORS):
             self.table.tag_configure(str(i),foreground=color)
-        ttk.Label(right,text="OCUPAÇÃO  /  últimas partidas",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(13,5))
+        self.chart_title=tk.StringVar(value="OCUPAÇÃO  /  últimas partidas")
+        ttk.Label(right,textvariable=self.chart_title,foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(13,5))
         self.chart=tk.Canvas(right,bg=PANEL,highlightthickness=0,height=150)
         self.chart.pack(fill="both",expand=True)
         console=ttk.Frame(outer)
@@ -348,8 +367,8 @@ class Dashboard:
     def refresh_idle(self):
         if self.process is not None or self.population_data:
             return
-        count=4 if self.players.get()=="1x1" else 8
-        self.detail.set(f"{count} redes independentes • sem limite de treinamento • conclusão por convergência")
+        count=8 if self.players.get()=="Battle Royale" else 4
+        self.detail.set("4 métodos • 65.536 transições por rede • sem expansão ou poda" if self.players.get()=="Experimento 1x1" else f"{count} redes independentes • sem limite de treinamento • conclusão por convergência")
         self.metrics["qualified"].set(f"0 / {count}")
         self.display_names=[chr(65+i) for i in range(count)]
         self.update_table([dict(name=name,status="pending",covered=0,self_matches=0) for name in self.display_names],0)
@@ -530,10 +549,12 @@ class Dashboard:
             training=catalogue_refs(self.catalogue,"training")+self.opponents
             validation=catalogue_refs(self.catalogue,"validation")+self.validation
             output=Path(tempfile.mkdtemp(prefix="run-",dir=self.workspace.name))
-            players=2 if self.players.get()=="1x1" else 4
+            experimental=self.players.get()=="Experimento 1x1"
+            players=4 if self.players.get()=="Battle Royale" else 2
             reward_path=output/'rewards.json'
             self.reward_config.save(reward_path)
-            cmd=population_command(output,players,training,validation,secrets.randbelow(2**31-8),reward_path)
+            seed=secrets.randbelow(2**31-8)
+            cmd=experiment_command(output,training,seed,reward_path) if experimental else population_command(output,players,training,validation,seed,reward_path)
             with (output/"train.log").open("w",encoding="utf-8") as stream:
                 proc=subprocess.Popen(cmd,stdout=stream,stderr=subprocess.STDOUT)
         except (OSError,ValueError) as exc:
@@ -690,7 +711,7 @@ class Dashboard:
                         self.detail.set("Modelos salvos até o último ponto seguro, quando disponíveis.")
                     elif completed:
                         self.status.set("Treinamento e validação concluídos")
-                        self.detail.set("A população atingiu a condição de convergência e concluiu a avaliação independente.")
+                        self.detail.set("Orçamento experimental concluído; compare métricas e exporte os modelos." if self.population_data.get("experiment") else "A população atingiu a condição de convergência e concluiu a avaliação independente.")
                     else:
                         self.status.set("Execução encerrada — objetivo não confirmado")
                         self.detail.set("Consulte os logs e exporte os checkpoints disponíveis.")
@@ -735,7 +756,7 @@ class Dashboard:
             self.progress["value"]=value
             self.percent.set(f"{value:.0f}%")
         if self.process is not None and not (self.directory/"stop.request").exists():
-            self.status.set("Preparando validação" if phase=="validation_setup" else PHASE_NAMES[PHASES.index(phase)] if phase in PHASES else "Interrompido")
+            self.status.set("Comparação experimental 1x1" if phase=="experiment" else "Preparando validação" if phase=="validation_setup" else PHASE_NAMES[PHASES.index(phase)] if phase in PHASES else "Interrompido")
             detail=f"{label}: {progress}/{total}" if total else label
             if phase in ("preparation","validation_setup"):
                 setup=data.get("setup") or {}
@@ -762,7 +783,7 @@ class Dashboard:
             self.detail.set(detail)
         qualified=sum(a["status"]=="qualified" for a in agents)
         matches=sum(a["matches"] for a in agents)+sum(a["self_matches"] for a in agents)//data["players"]
-        self.metrics["qualified"].set(f"{qualified} / {len(agents)}")
+        self.metrics["qualified"].set(f"{sum(a.get('steps',0)>=data.get('budget',1) for a in agents)} / {len(agents)}" if data.get("experiment") else f"{qualified} / {len(agents)}")
         self.metrics["matches"].set(f"{matches:,}")
         self.metrics["cycle"].set(str(data["cycle"]))
         seconds=int(data["elapsed_seconds"])
@@ -770,6 +791,10 @@ class Dashboard:
         self.update_table(agents,data["opponent_count"])
 
     def update_table(self,agents,total):
+        experimental=bool((self.population_data or {}).get("experiment"))
+        for col,label in (("coverage","Transições" if experimental else "Progresso"),("draws","Turnos" if experimental else "Integ."),("validation","Frutas" if experimental else "Validação")):
+            self.table.heading(col,text=label)
+        self.chart_title.set("SOBREVIVÊNCIA  /  por transições" if experimental else "OCUPAÇÃO  /  últimas partidas")
         self.table.configure(height=len(agents))
         names={a["name"] for a in agents}
         for item in self.table.get_children():
@@ -788,6 +813,11 @@ class Dashboard:
                   f"{a.get('full_draws',0)/n:.1%}" if n else "—",
                   f"{validation:.1%}" if validation is not None else "—",
                   f"{trend['net']:+.2f}" if a.get("trend_matches") else "—")
+            if experimental:
+                def number(key):
+                    value=a.get(key)
+                    return f"{value:.2f}" if value is not None else "—"
+                vals=(a["name"]+" · "+a.get("method",""),coverage,vals[2],number("mean_survived_turns"),number("mean_fruits"),vals[5])
             if self.table.exists(a["name"]):
                 self.table.item(a["name"],values=vals,tags=(str(i),))
             else:
@@ -850,7 +880,8 @@ class Dashboard:
             x0,y0=(j%cols)*bw,(j//cols)*bh
             color=COLORS[ord(name)-65]
             canvas.create_rectangle(x0+3,y0+3,x0+bw-3,y0+bh-3,fill=BG,outline=GRID)
-            canvas.create_text(x0+10,y0+13,anchor="w",text=f"Rede {name}",fill=color,font=("TkDefaultFont",10,"bold"))
+            method=agents.get(name,{}).get("method")
+            canvas.create_text(x0+10,y0+13,anchor="w",text=f"Rede {name} · {method}" if method else f"Rede {name}",fill=color,font=("TkDefaultFont",10,"bold"))
             state=self.playback(name)
             clip=state["clip"]
             events=self.highlight_data.get(name,{}).get("events",{})
@@ -922,11 +953,41 @@ class Dashboard:
                 canvas.create_text((left+right)/2,y0+bh-16,text=f"{labels[kind]} {compact_count(counts.get(kind,0))}",
                     fill=EVENT_COLORS[kind] if kind in events else MUTED,font=("TkDefaultFont",8),tags=tags)
 
+    def draw_experiment_chart(self,c,w,h):
+        agents=self.population_data["agents"]
+        points=[p for a in agents for p in a.get("curve",[]) if p["survival"] is not None]
+        if not points:
+            c.create_text(w/2,h/2,text="Aguardando partidas",fill=MUTED)
+            return
+        left,right,top,bottom=43,w-14,18,h-30
+        upper=max(10,max(p["survival"] for p in points))
+        low=min(p["steps"] for p in points)
+        high=max(p["steps"] for p in points)
+        for fraction in (0,.5,1):
+            y=bottom-fraction*(bottom-top)
+            c.create_line(left,y,right,y,fill=GRID)
+            c.create_text(left-5,y,text=f"{upper*fraction:.0f}",fill=MUTED,anchor="e")
+        for i,a in enumerate(agents):
+            xy=[]
+            for p in a.get("curve",[]):
+                if p["survival"] is not None:
+                    xy.extend((left+(p["steps"]-low)*(right-left)/max(1,high-low),
+                               bottom-p["survival"]/upper*(bottom-top)))
+            if len(xy)>=4:
+                c.create_line(*xy,fill=COLORS[i],width=2)
+            elif xy:
+                x,y=xy
+                c.create_oval(x-2,y-2,x+2,y+2,fill=COLORS[i],outline="")
+        c.create_text(left,h-12,text=f"{low:,} — {high:,} transições",fill=MUTED,anchor="w")
+
     def draw_chart(self):
         c=self.chart
         c.delete("all")
         w,h=c.winfo_width(),c.winfo_height()
         if w<80 or h<60:
+            return
+        if (self.population_data or {}).get("experiment"):
+            self.draw_experiment_chart(c,w,h)
             return
         left,right,top,bottom=43,w-14,18,h-22
         for level in (0,.5,1):

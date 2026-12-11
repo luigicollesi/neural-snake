@@ -46,11 +46,11 @@ def collect(model, env, callback, goal, capacity=256, finish_episode=False):
                    model._last_episode_starts, values, log_probs)
         model._last_obs = next_obs
         model._last_episode_starts = dones
-        if dones[0]:
+        if dones[0] and goal is not None:
             goal.record(infos[0]["lineup"], infos[0]["won"])
         callback.update_locals({"infos": infos})
         callback.on_step()
-        if goal.reason or (finish_episode and dones[0]):
+        if (goal is not None and goal.reason) or (finish_episode and dones[0]):
             break
     compact_rollout(buffer)
     with torch.no_grad():
@@ -59,7 +59,7 @@ def collect(model, env, callback, goal, capacity=256, finish_episode=False):
     model.rollout_buffer = buffer
 
 
-def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interval=8192, interleave=False):
+def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interval=8192, interleave=False, yield_updates=False):
     """Yield only completed updates; interleave at an episode boundary.
 
     Finish the current game before handing shared external services to a
@@ -74,7 +74,7 @@ def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interva
         callback.on_training_start(locals(), globals())
         reason = None
         finishing = False
-        while not goal.reason:
+        while goal is None or not goal.reason:
             try:
                 callback.on_rollout_start()
             except StopAtBoundary:
@@ -89,10 +89,13 @@ def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interva
             monitor.last_minibatch_size=minibatch
             monitor.completed_steps = model.num_timesteps
             after_update=getattr(monitor,"after_update",None)
-            if after_update is not None and not goal.reason:
+            if after_update is not None and (goal is None or not goal.reason):
                 after_update(model)
             monitor.publish(force=True)
-            if interleave and not goal.reason:
+            if yield_updates and (goal is None or not goal.reason):
+                model.rollout_buffer = None
+                yield None
+            elif interleave and (goal is None or not goal.reason):
                 if bool(model._last_episode_starts[0]):
                     finishing = False
                     # Calibration and optimizer have already consumed this batch.
@@ -101,7 +104,7 @@ def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interva
                 else:
                     finishing = True
         callback.on_training_end()
-        return goal.reason or reason
+        return (goal.reason if goal is not None else None) or reason
     finally:
         # SB3 callbacks retain locals, including models, envs and one another.
         # Release the references, without calling checkpoint hooks on a failed update.
