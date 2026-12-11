@@ -23,6 +23,7 @@ def test_exact_cap_and_partial_update(tmp_path):
     assert checkpoint.num_timesteps == checkpoint._n_updates == 1
     assert monitor.completed_steps == 1
     assert model.rollout_buffer.buffer_size == 1
+    assert monitor.locals == {} and monitor.globals == {}
     assert json.loads((tmp_path/"live.json").read_text())["episodes"] == 1
 
 
@@ -49,3 +50,21 @@ def test_royale_cap_and_rotation(tmp_path):
     assert goal.matches == model.num_timesteps == monitor.episodes == 2
     assert model._n_updates == 1
     env.close()
+
+
+def test_validation_closes_environment_on_error(tmp_path,monkeypatch):
+    import pytest
+    from neural_snake import match_train
+    closed=[]
+    class FailingEnv:
+        def __init__(self,**kwargs):
+            pass
+        def close(self):
+            closed.append(True)
+    def fail(*args):
+        raise RuntimeError("validation failure")
+    monkeypatch.setattr(match_train,"SnakeEnv",FailingEnv)
+    monkeypatch.setattr(match_train,"play_episode",fail)
+    with pytest.raises(RuntimeError,match="validation failure"):
+        validate(None,[object()],["heldout"],2,1,100,tmp_path)
+    assert closed==[True]

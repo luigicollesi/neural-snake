@@ -39,24 +39,26 @@ def main():
     model = PPO.load(args.model, device="cpu")
     frozen = PPO.load(args.opponent, device="cpu") if args.opponent else None
     env = SnakeEnv(opponent=frozen_opponent(frozen))
-    wins = deaths = draws = 0
-    returns, turns = [], []
-    for i in range(args.games):
-        result = play_episode(model, env, args.seed+i)
-        wins += int(result["won"])
-        deaths += int(result["died"])
-        draws += int(result["draw"])
-        returns.append(result["reward"])
-        turns.append(result["turns"])
-    metrics = dict(games=args.games, seed=args.seed, wins=wins, deaths=deaths,
-                   draws=draws, win_rate=wins / args.games,
-                   mean_reward=float(np.mean(returns)), mean_turns=float(np.mean(turns)),
-                   opponent=str(args.opponent) if args.opponent else "random")
-    result = json.dumps(metrics, indent=2)
-    print(result)
-    if args.output:
-        args.output.write_text(result)
-    env.close()
+    try:
+        wins = deaths = draws = 0
+        returns, turns = [], []
+        for i in range(args.games):
+            result = play_episode(model, env, args.seed+i)
+            wins += int(result["won"])
+            deaths += int(result["died"])
+            draws += int(result["draw"])
+            returns.append(result["reward"])
+            turns.append(result["turns"])
+        metrics = dict(games=args.games, seed=args.seed, wins=wins, deaths=deaths,
+                       draws=draws, win_rate=wins / args.games,
+                       mean_reward=float(np.mean(returns)), mean_turns=float(np.mean(turns)),
+                       opponent=str(args.opponent) if args.opponent else "random")
+        result = json.dumps(metrics, indent=2)
+        print(result)
+        if args.output:
+            args.output.write_text(result)
+    finally:
+        env.close()
 
 
 if __name__ == "__main__":

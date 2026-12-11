@@ -62,3 +62,40 @@ def test_http_lifecycle_and_coordinates():
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_close_attempts_every_started_opponent_even_if_one_fails():
+    calls=[]
+    class Bot:
+        def __init__(self,fail=False):
+            self.fail=fail
+        def end_game(self,game,seat,game_id):
+            calls.append(seat)
+            if self.fail:
+                raise RuntimeError("end failed")
+    env=SnakeEnv()
+    env.reset(seed=1)
+    env.started_opponents={1:Bot(True),2:Bot(),3:Bot()}
+    with pytest.raises(RuntimeError,match="end failed"):
+        env.close()
+    assert calls==[1,2,3]
+    assert env.started_opponents=={}
+    env.close()
+    assert calls==[1,2,3]
+
+
+def test_failed_start_is_registered_for_cleanup():
+    calls=[]
+    class Bot:
+        def start_game(self,*args):
+            raise RuntimeError("lost start response")
+        def move_game(self,*args):
+            pytest.fail("Should not move after failed start")
+        def end_game(self,game,seat,game_id):
+            calls.append(seat)
+    env=SnakeEnv(players=2,opponent=Bot())
+    env.reset(seed=1)
+    with pytest.raises(RuntimeError,match="lost start response"):
+        env.step(0)
+    env.close()
+    assert calls==[1] and not env.started_opponents

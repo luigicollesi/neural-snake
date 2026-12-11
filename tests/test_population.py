@@ -74,6 +74,7 @@ def test_two_matches_learn_independently_after_round(tmp_path,players):
     update_round(models,buffers)
     for m in models:
         assert m.num_timesteps>0 and m._n_updates>0
+        assert m.rollout_buffer is None
         assert all(torch.isfinite(v).all() for v in m.policy.state_dict().values())
     steps=[m.num_timesteps for m in models]
     frozen=[{k:v.clone() for k,v in m.policy.state_dict().items()} for m in models]
@@ -125,4 +126,26 @@ def test_population_export_recovers_latest_and_rejects_missing(tmp_path,monkeypa
         manifest=json.loads(archive.read("checkpoint_manifest.json"))
         assert manifest["model_A.zip"]["steps"]==256
         assert manifest["model_B.zip"]["steps"]==0
+    env.close()
+
+
+def test_qualified_model_can_be_saved_and_resumed_without_environment(tmp_path):
+    from neural_snake.population import release_qualification
+    from stable_baselines3 import PPO
+    import weakref
+    import gc
+    torch.set_num_threads(1)
+    env=make_vec_env(SnakeEnv,n_envs=1)
+    model=create_model(env,[4],8,42)
+    old_buffer=weakref.ref(model.rollout_buffer)
+    release_qualification(model)
+    gc.collect()
+    assert old_buffer() is None
+    assert model.get_env() is None
+    assert model.rollout_buffer is None
+    atomic_save(model,tmp_path/"qualified.zip")
+    restored=PPO.load(tmp_path/"qualified.zip",env=env,device="cpu")
+    assert restored.rollout_buffer is not None
+    for key,value in model.policy.state_dict().items():
+        torch.testing.assert_close(value,restored.policy.state_dict()[key])
     env.close()

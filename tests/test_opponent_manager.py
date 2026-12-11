@@ -108,3 +108,44 @@ def test_robosnake_coordinates_and_actual_caterpillar_port():
     assert payload(game,1,"id",legacy_y=True)["you"]["head"]=={"x":x,"y":y}
     assert payload(game,1,"id")["you"]["head"]=={"x":x,"y":14-y}
     assert RECIPES["the-very-hungry-caterpillar"][1]==12388
+
+
+def test_preflight_ends_even_when_start_response_is_lost(tmp_path):
+    calls=[]
+    class Bot:
+        def check(self):
+            pass
+        def start_game(self,*args):
+            calls.append("start")
+            raise RuntimeError("start failed")
+        def end_game(self,*args):
+            calls.append("end")
+    with pytest.raises(RuntimeError,match="start failed"):
+        OpponentManager(tmp_path).preflight(Bot())
+    assert calls==["start","end"]
+
+
+def test_stop_process_reaps_native_process():
+    import os
+    import subprocess
+    import sys
+    proc=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"],
+                          start_new_session=os.name=="posix")
+    try:
+        OpponentManager.stop_process(proc)
+        assert proc.poll() is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+@pytest.mark.skipif(__import__("os").name!="posix",reason="POSIX process groups")
+def test_stop_process_signals_group_even_if_parent_has_exited(monkeypatch):
+    import signal
+    from neural_snake import opponent_manager
+    calls=[]
+    proc=SimpleNamespace(pid=12345,poll=lambda:0,wait=lambda **kw:0)
+    monkeypatch.setattr(opponent_manager.os,"killpg",lambda pid,sig:calls.append((pid,sig)))
+    OpponentManager.stop_process(proc)
+    assert calls==[(12345,signal.SIGTERM),(12345,signal.SIGKILL)]

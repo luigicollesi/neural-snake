@@ -32,36 +32,38 @@ def main():
     pool = frozen_pool(args.opponent)
     env = make_vec_env(lambda: SnakeEnv(opponent_pool=pool, track_board=args.telemetry),
                        n_envs=args.envs, seed=args.seed)
-    model = create_model(env, args.channels, args.features, args.seed, args.resume, verbose=1)
-    callback = UpdatedCheckpoint(args.output / "checkpoints")
-    starting_steps = model.num_timesteps
-    stopped = False
-    monitor = None
-    if args.telemetry:
-        from .telemetry import Telemetry, StopAtBoundary
-        monitor = Telemetry(args.output, args.steps)
-        try:
-            model.learn(total_timesteps=args.steps, callback=[callback, monitor],
+    try:
+        model = create_model(env, args.channels, args.features, args.seed, args.resume, verbose=1)
+        callback = UpdatedCheckpoint(args.output / "checkpoints")
+        starting_steps = model.num_timesteps
+        stopped = False
+        monitor = None
+        if args.telemetry:
+            from .telemetry import Telemetry, StopAtBoundary
+            monitor = Telemetry(args.output, args.steps)
+            try:
+                model.learn(total_timesteps=args.steps, callback=[callback, monitor],
+                            reset_num_timesteps=not bool(args.resume))
+            except StopAtBoundary:
+                stopped = True
+        else:
+            model.learn(total_timesteps=args.steps, callback=callback,
                         reset_num_timesteps=not bool(args.resume))
-        except StopAtBoundary:
-            stopped = True
-    else:
-        model.learn(total_timesteps=args.steps, callback=callback,
-                    reset_num_timesteps=not bool(args.resume))
-    atomic_save(model, args.output / "model.zip")
-    manifest = {"steps": model.num_timesteps, "requested_additional_steps": args.steps,
-                "actual_additional_steps": model.num_timesteps - starting_steps,
-                "seed": args.seed, "envs": args.envs, "stopped": stopped,
-                "resumed_from": str(args.resume) if args.resume else None,
-                "opponents": [str(path) for path in args.opponent] or ["random"],
-                "policy_parameters": parameters(model),
-                "architecture": model.policy.features_extractor_kwargs,
-                "python": platform.python_version(), "torch": str(torch.__version__),
-                "numpy": np.__version__}
-    (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    if monitor:
-        monitor.publish(status="stopped" if stopped else "completed", force=True)
-    env.close()
+        atomic_save(model, args.output / "model.zip")
+        manifest = {"steps": model.num_timesteps, "requested_additional_steps": args.steps,
+                    "actual_additional_steps": model.num_timesteps - starting_steps,
+                    "seed": args.seed, "envs": args.envs, "stopped": stopped,
+                    "resumed_from": str(args.resume) if args.resume else None,
+                    "opponents": [str(path) for path in args.opponent] or ["random"],
+                    "policy_parameters": parameters(model),
+                    "architecture": model.policy.features_extractor_kwargs,
+                    "python": platform.python_version(), "torch": str(torch.__version__),
+                    "numpy": np.__version__}
+        (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        if monitor:
+            monitor.publish(status="stopped" if stopped else "completed", force=True)
+    finally:
+        env.close()
 
 
 if __name__ == "__main__":

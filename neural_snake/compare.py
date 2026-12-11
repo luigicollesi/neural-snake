@@ -17,10 +17,12 @@ from .evaluate import play_episode
 def wins(model, opponent, games, seed):
     env = SnakeEnv(opponent=frozen_opponent(opponent))
     results = []
-    for i in range(games):
-        torch.manual_seed(seed+i)
-        results.append(int(play_episode(model, env, seed+i)["won"]))
-    env.close()
+    try:
+        for i in range(games):
+            torch.manual_seed(seed+i)
+            results.append(int(play_episode(model, env, seed+i)["won"]))
+    finally:
+        env.close()
     return np.asarray(results)
 
 
@@ -39,7 +41,11 @@ def paired_bound(reference, candidate, alpha):
 @torch.no_grad()
 def benchmark(model, iterations=500):
     policy = model.policy
-    obs = torch.from_numpy(SnakeEnv().reset(seed=1)[0]).unsqueeze(0)
+    env = SnakeEnv()
+    try:
+        obs = torch.from_numpy(env.reset(seed=1)[0]).unsqueeze(0)
+    finally:
+        env.close()
     def actor():
         return policy.action_net(policy.features_extractor(obs))
     for _ in range(50):

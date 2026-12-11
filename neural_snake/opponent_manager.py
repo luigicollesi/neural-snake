@@ -92,9 +92,6 @@ class OpponentManager:
 
     @staticmethod
     def stop_process(proc):
-        if proc.poll() is not None:
-            proc.wait()
-            return
         if os.name=="posix":
             # Cargo/Git can spawn compiler or transport children. Terminate the
             # private process group, never the dashboard's own group.
@@ -113,7 +110,7 @@ class OpponentManager:
                 except ProcessLookupError:
                     pass
                 proc.wait()
-        else:
+        elif proc.poll() is None:
             # Windows: taskkill handles descendants of our still-running process.
             try:
                 subprocess.run(["taskkill","/PID",str(proc.pid),"/T","/F"],
@@ -122,6 +119,8 @@ class OpponentManager:
                 pass
             if proc.poll() is None:
                 proc.kill()
+            proc.wait()
+        else:
             proc.wait()
 
     @staticmethod
