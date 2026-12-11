@@ -1,4 +1,4 @@
-![Contagem analítica de parâmetros por arquitetura](docs/assets/neural-snake-title.svg)
+![Título](docs/assets/neural-snake-title.png)
 
 <p align="center">
   <strong>Aprendizado por reforço competitivo · Arquitetura adaptativa · Poda estrutural</strong>
