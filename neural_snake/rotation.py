@@ -48,9 +48,14 @@ class MatchGoal:
 def validate_pools(training, validation, slots):
     if len(training) < 2*slots or len(validation) < slots:
         raise ValueError(f"Select at least {2*slots} training and {slots} validation checkpoints")
+    validate_distinct_refs([*training,*validation])
+
+
+def validate_distinct_refs(refs):
+    """Reject duplicate identities, endpoints and identical policy payloads."""
     from .opponents import parse_external
     seen = set()
-    for path in [*training, *validation]:
+    for path in refs:
         external = parse_external(path)
         if external:
             slug, url = external

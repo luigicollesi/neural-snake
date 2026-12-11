@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 import torch
 from torch import nn
-from stable_baselines3 import PPO
+from .network import load_model
 
 
 class Actor(nn.Module):
@@ -22,8 +22,8 @@ def main():
     p.add_argument("output", type=Path)
     args = p.parse_args()
     torch.set_num_threads(1)
-    model = PPO.load(args.model, device="cpu")
-    actor = Actor(model.policy).eval()
+    model = load_model(args.model)
+    actor = (model.q_net if getattr(model,"experiment_algorithm","ppo")=="double_dqn" else Actor(model.policy)).eval()
     sample = torch.rand(8, *model.observation_space.shape)
     with torch.no_grad():
         traced = torch.jit.trace(actor, sample)

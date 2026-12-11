@@ -5,10 +5,10 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from stable_baselines3 import PPO
 
 from .env import SnakeEnv
-from .network import frozen_opponent
+from .network import frozen_opponent, load_model
+from .rewards import DEFAULT_REWARDS, RewardConfig
 
 
 def play_episode(model, env, seed, on_frame=None):
@@ -35,14 +35,17 @@ def main():
     p.add_argument("--seed", type=int, default=100000)
     p.add_argument("--opponent", type=Path)
     p.add_argument("--output", type=Path)
+    p.add_argument("--players",type=int,choices=(2,4),default=4)
+    p.add_argument("--reward-config",type=Path)
     args = p.parse_args()
     if args.games < 1:
         p.error("games must be positive")
     torch.set_num_threads(1)
     torch.manual_seed(args.seed)
-    model = PPO.load(args.model, device="cpu")
-    frozen = PPO.load(args.opponent, device="cpu") if args.opponent else None
-    env = SnakeEnv(opponent=frozen_opponent(frozen))
+    model = load_model(args.model)
+    frozen = load_model(args.opponent) if args.opponent else None
+    rewards=RewardConfig.load(args.reward_config) if args.reward_config else DEFAULT_REWARDS
+    env = SnakeEnv(opponent=frozen_opponent(frozen),players=args.players,reward_config=rewards)
     try:
         wins = deaths = draws = 0
         returns, turns = [], []
@@ -53,7 +56,7 @@ def main():
             draws += int(result["draw"])
             returns.append(result["reward"])
             turns.append(result["turns"])
-        metrics = dict(games=args.games, seed=args.seed, wins=wins, deaths=deaths,
+        metrics = dict(games=args.games, seed=args.seed, players=args.players,reward_config=rewards.to_dict(), wins=wins, deaths=deaths,
                        draws=draws, win_rate=wins / args.games,
                        mean_reward=float(np.mean(returns)), mean_turns=float(np.mean(turns)),
                        opponent=str(args.opponent) if args.opponent else "random")

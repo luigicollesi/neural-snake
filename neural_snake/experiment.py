@@ -21,11 +21,12 @@ from .env import SnakeEnv
 from .highlights import Highlights, MatchHighlights
 from .match_train import match_batches
 from .network import SnakeCNN, policy_kwargs, parameters
+from .model_integrity import verify_model
 from .opponent_manager import OpponentManager, StartupCancelled
 from .opponents import load_opponents, opponent_name, parse_external
 from .rewards import DEFAULT_REWARDS, RewardConfig, DEATH_KEYS
 from .reward_stats import mean_rewards
-from .rotation import Rotation
+from .rotation import Rotation, validate_distinct_refs
 from .telemetry import Telemetry, write_json, append_rows
 
 METHODS = ("PPO", "PPO vf=0.1", "PPO SB3", "Double DQN")
@@ -41,6 +42,7 @@ def validate_experiment_refs(refs):
         external=parse_external(ref)
         if external and external[1]!="auto":
             raise ValueError("Experiment requires automatic opponents or frozen checkpoints (isolated games)")
+    validate_distinct_refs(refs)
 
 
 def create_experiment_model(index, env, channels, features, seed, horizon):
@@ -107,7 +109,9 @@ class ExperimentTelemetry(Telemetry):
                           optimizer_updates=int(self.model._n_updates))
         if isinstance(self.model,DoubleDQN):
             self.agent.update(exploration_rate=self.model.exploration_rate,
-                              replay_size=self.model.replay_buffer.size())
+                              replay_size=self.model.replay_buffer.size(),
+                              warmup=self.model.num_timesteps<=self.model.learning_starts,
+                              td_loss=data.get("td_loss"))
         self.publish_population()
 
 
@@ -172,7 +176,7 @@ def run(args, pool_factory=None):
                 stack.callback(env.close)
                 model=create_experiment_model(i,env,args.channels,args.features,args.seed,args.steps)
                 models.append(model)
-                agent["parameters"]=sum(p.numel() for p in model.q_net.parameters()) if i==3 else parameters(model)
+                agent["parameters"]=parameters(model)
                 directory=output/agent["name"]
                 directory.mkdir()
                 monitor=ExperimentTelemetry(directory,state,agent,[opponent_name(p) for p in args.opponent],
@@ -183,7 +187,8 @@ def run(args, pool_factory=None):
                     stack.callback(session.close)
                     sessions[i]=session
                 random_states.append(rng_state())
-                atomic_save(model,output/f"model_{agent['name']}.zip")
+                atomic_save(model,output/f"model_{agent['name']}.zip",verify=verify_model)
+                agent["verified_steps"]=model.num_timesteps
                 state["initialized"]+=1
                 publish()
             state["phase"]="experiment"
@@ -191,8 +196,8 @@ def run(args, pool_factory=None):
             while min(m.num_timesteps for m in models)<args.steps and not stop.exists():
                 state["cycle"]+=1
                 for i,(model,monitor,agent) in enumerate(zip(models,monitors,agents)):
-                    if stop.exists():
-                        break
+                    # Finish the whole rotation after a manual stop, keeping
+                    # the transition budgets identical for all four members.
                     if model.num_timesteps>=args.steps:
                         continue
                     state["active_agent"]=agent["name"]
@@ -210,28 +215,38 @@ def run(args, pool_factory=None):
                         raise RuntimeError("Unequal experiment transition budget")
                     monitor.completed_steps=model.num_timesteps
                     monitor.publish(force=True)
-                    point=dict(steps=model.num_timesteps,win_rate=agent["qualifying_win_rate"],
+                    point=dict(steps=model.num_timesteps,matches=agent["matches"],win_rate=agent["qualifying_win_rate"],
                                survival=agent["mean_survived_turns"],fruits=agent["mean_fruits"],
-                               reward=agent["reward_trend"]["net"],updates=agent["optimizer_updates"])
+                               reward=agent["reward_trend"]["net"],updates=agent["optimizer_updates"],
+                               exploration_rate=agent.get("exploration_rate"),replay_size=agent.get("replay_size"),
+                               td_loss=agent.get("td_loss"),
+                               **{f"deaths_{k}":v for k,v in agent["recent_death_causes"].items()})
                     agent["curve"]=(agent["curve"]+[point])[-120:]
                     append_rows(output/"comparison.csv",[dict(model=agent["name"],method=agent["method"],**point)])
                     agent["status"]="queued"
                     if model.num_timesteps-agent["saved_steps"]>=8192:
-                        atomic_save(model,output/f"model_{agent['name']}.zip")
+                        atomic_save(model,output/f"model_{agent['name']}.zip",verify=verify_model)
+                        agent["verified_steps"]=model.num_timesteps
                         agent["saved_steps"]=model.num_timesteps
                     print(f"[Experiment] {agent['name']} {agent['method']} | steps {model.num_timesteps}/{args.steps} | survival {point['survival']} | wins {point['win_rate']} | reward {point['reward']:+.3f}",flush=True)
                     state["active_agent"]=None
                     highlights.publish()
                     publish()
-            if not stop.exists():
+            if all(m.num_timesteps==args.steps for m in models):
                 reason="budget_completed"
             # Save weights and optimizer for every member at the last completed slice.
             for model,agent in zip(models,agents):
-                atomic_save(model,output/f"model_{agent['name']}.zip")
+                atomic_save(model,output/f"model_{agent['name']}.zip",verify=verify_model)
+                agent["verified_steps"]=model.num_timesteps
                 agent["saved_steps"]=model.num_timesteps
                 agent["status"]="completed" if model.num_timesteps>=args.steps else "manual_stop"
     except StartupCancelled:
         pass
+    except Exception as exc:
+        state.update(phase="stopped",reason="error",active_agent=None,error=str(exc))
+        highlights.publish(force=True)
+        publish()
+        raise
     highlights.publish(force=True)
     state.update(phase="completed" if reason=="budget_completed" else "stopped",reason=reason,active_agent=None)
     publish()

@@ -519,8 +519,11 @@ class Dashboard:
         window.transient(self.root)
         window.grab_set()
         ttk.Label(window,text="Exporte a população completa ou uma rede individual.").pack(padx=12,pady=8)
-        choice = tk.StringVar(value="Todos os modelos")
-        ttk.Combobox(window,textvariable=choice,values=["Todos os modelos", *[p.name for p in members]],state="readonly").pack(padx=12,pady=6)
+        data=self.population_data or {}
+        complete=len(members)==2*data.get("players",2)
+        choices=(["Todos os modelos"] if complete else [])+[p.name for p in members]
+        choice = tk.StringVar(value=choices[0])
+        ttk.Combobox(window,textvariable=choice,values=choices,state="readonly").pack(padx=12,pady=6)
         def save():
             all_models = choice.get()=="Todos os modelos"
             name = "neural-snake-population.zip" if all_models else choice.get()
@@ -605,7 +608,7 @@ class Dashboard:
         if self.process is not None:
             (self.directory/"stop.request").touch()
             self.status.set("Interrupção solicitada")
-            self.detail.set("Finalizando a etapa segura atual e salvando os modelos.")
+            self.detail.set("Concluindo a rotação das quatro redes e verificando checkpoints." if self.players.get()=="Experimento 1x1" else "Finalizando a etapa segura atual e salvando os modelos.")
             self.stop_button.configure(state="disabled")
 
     def close(self):
@@ -708,7 +711,7 @@ class Dashboard:
                     if code!=0:
                         self.status.set(f"Falha na execução ({code}) — consulte Logs")
                         self.detail.set("A execução terminou com erro. Os checkpoints válidos podem ser exportados.")
-                    elif stopped:
+                    elif stopped and not completed:
                         self.status.set("Interrompido com segurança")
                         self.detail.set("Modelos salvos até o último ponto seguro, quando disponíveis.")
                     elif completed:
@@ -894,6 +897,8 @@ class Dashboard:
             agent=agents.get(name,{})
             phase=data.get("phase")
             label=STATUS_NAMES.get(agent.get("status","pending"),"Aguardando")
+            if data.get("experiment") and agent.get("warmup") and phase=="experiment":
+                label="Coleta inicial"
             if phase=="initialization":
                 label="Pronta" if j<data.get("initialized",0) else "Aguardando"
             elif phase=="self_play":

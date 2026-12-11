@@ -151,6 +151,12 @@ class Telemetry(BaseCallback):
                     rollout_size=getattr(self,"last_rollout_size",None),
                     minibatch_size=getattr(self,"last_minibatch_size",None),
                     parameters=parameters(self.model), **ppo_metrics(self.model))
+        if hasattr(self.model,"q_net"):
+            import math
+            loss=getattr(self.model.logger,"name_to_value",{}).get("train/loss")
+            data.update(td_loss=float(loss) if loss is not None and math.isfinite(float(loss)) else None,
+                        exploration_rate=float(self.model.exploration_rate), replay_size=self.model.replay_buffer.size(),
+                        gradient_updates=int(self.model._n_updates))
         if self.goal is not None:
             lineup = self.training_env.get_attr('lineup', indices=0)[0]
             data.update(match_limit=self.goal.limit, streak=self.goal.streak,

@@ -1,5 +1,6 @@
 """Recover and save PPO checkpoints without counting unfinished rollouts."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -18,12 +19,17 @@ def prepare_output(path):
     path.mkdir(parents=True, exist_ok=True)
 
 
-def atomic_save(model, path):
+def atomic_save(model, path, verify=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.stem + ".partial.zip")
-    model.save(temporary)
-    temporary.replace(path)
+    try:
+        model.save(temporary)
+        if verify is not None:
+            verify(model,temporary)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def valid_zip(path):
@@ -57,7 +63,7 @@ def recover(directory):
 
 
 def export_checkpoint(source, destination):
-    """Copy a complete PPO archive outside OS temporary storage atomically."""
+    """Copy a complete model archive outside OS temporary storage atomically."""
     source, destination = Path(source), Path(destination).expanduser().resolve()
     temporary_root = Path(tempfile.gettempdir()).resolve()
     if destination.is_relative_to(temporary_root):
@@ -65,7 +71,7 @@ def export_checkpoint(source, destination):
     if destination.suffix.lower() != ".zip":
         raise ValueError("The resumable model must have a .zip extension")
     if not valid_zip(source):
-        raise ValueError("The source is not a complete PPO checkpoint")
+        raise ValueError("The source is not a complete model checkpoint")
     # Stage in the destination directory so replacement works across filesystems.
     with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".neural-snake-",
                                      suffix=".partial", delete=False) as stream:
@@ -89,6 +95,18 @@ def checkpoint_steps(path):
     if not isinstance(steps,int) or steps<0:
         raise ValueError(f"Invalid checkpoint step count: {path}")
     return steps
+
+
+def checkpoint_algorithm(path):
+    """Inspect the explicit algorithm marker without deserializing model objects."""
+    if not valid_zip(path):
+        raise ValueError(f"Invalid checkpoint: {path}")
+    with zipfile.ZipFile(path) as archive:
+        data=json.loads(archive.read("data"))
+    algorithm=data.get("experiment_algorithm","ppo")
+    if algorithm not in ("ppo","double_dqn"):
+        raise ValueError(f"Unsupported checkpoint algorithm: {algorithm}")
+    return algorithm
 
 
 def population_checkpoint(directory, name):
@@ -125,11 +143,15 @@ def export_population(source, destination):
         raise ValueError("Invalid population size")
     names=[f"model_{chr(65+i)}.zip" for i in range(2*players)]
     models=[(name,population_checkpoint(source,name)) for name in names]
-    provenance={name:{"steps":checkpoint_steps(p),"source":str(p.relative_to(source))}
-                for name,p in models}
-    if state.get("experiment"):
-        for name in names:
-            provenance[name]["algorithm"]="double_dqn" if name=="model_D.zip" else "ppo"
+    provenance={}
+    for name,p in models:
+        algorithm=checkpoint_algorithm(p)
+        if state.get("experiment") and algorithm!=("double_dqn" if name=="model_D.zip" else "ppo"):
+            raise ValueError(f"Algorithm mismatch for {name}")
+        with p.open("rb") as stream:
+            digest=hashlib.file_digest(stream,"sha256").hexdigest()
+        provenance[name]={"steps":checkpoint_steps(p),"source":str(p.relative_to(source)),
+                          "algorithm":algorithm,"sha256":digest}
     with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".neural-snake-",
                                      suffix=".partial", delete=False) as stream:
         staged = Path(stream.name)

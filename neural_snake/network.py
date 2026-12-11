@@ -40,6 +40,15 @@ def create_model(env, channels, features, seed, resume=None, verbose=0):
                ent_coef=0.01, target_kl=0.02, policy_kwargs=policy_kwargs(channels, features))
 
 
+def load_model(path, **kwargs):
+    """Load trusted Neural Snake ZIPs with their actual algorithm."""
+    from .checkpoint import checkpoint_algorithm
+    if checkpoint_algorithm(path)=="double_dqn":
+        from .double_dqn import DoubleDQN
+        return DoubleDQN.load(path,device="cpu",**kwargs)
+    return PPO.load(path,device="cpu",**kwargs)
+
+
 def frozen_opponent(model):
     """Adapt an immutable checkpoint to the environment's opponent interface."""
     if model is None:
@@ -50,7 +59,7 @@ def frozen_opponent(model):
 def frozen_pool(paths):
     pool = []
     for path in paths:
-        model = PPO.load(path, device="cpu")
+        model = load_model(path)
         if model.observation_space.shape != (13,15,15) or getattr(model.action_space,"n",None) != 4:
             raise ValueError(f"Incompatible opponent observation or action space: {path}")
         pool.append(frozen_opponent(model))
@@ -58,7 +67,9 @@ def frozen_pool(paths):
 
 
 def parameters(model):
-    return sum(p.numel() for p in model.policy.parameters())
+    # DQN has an online and a target network; report inference parameters.
+    module = getattr(model,"q_net",model.policy)
+    return sum(p.numel() for p in module.parameters())
 
 
 def ppo_metrics(model):
