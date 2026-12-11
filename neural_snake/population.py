@@ -238,6 +238,9 @@ def run_population(args,services,environments):
         buffers=batch.drain()
         try:
             update_round(models,buffers)
+            for i,b in buffers.items():
+                if hasattr(b,"observations"):
+                    trends[i].remember(b.observations)
         finally:
             buffers.clear()
         for i,m in enumerate(models):
@@ -397,6 +400,8 @@ class PopulationTelemetry(Telemetry):
 
     def after_update(self,model):
         if not self.stop.exists():
+            if model.rollout_buffer is not None:
+                self.trend.remember(model.rollout_buffer.observations)
             expanded=maybe_expand(model,self.trend,self.agent,self.directory,"qualification",
                          (self.state["seed"]+model.num_timesteps+ord(self.agent["name"]))%2**31)
             if expanded:

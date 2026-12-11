@@ -9,6 +9,7 @@ import torch
 
 from .checkpoint import atomic_save
 from .game import DEATH
+from .importance import activation_importance, sample_observations
 from .resize import dimensions, output_errors, resize, parameters
 
 WINDOW = 100
@@ -37,6 +38,11 @@ class RewardTrend:
         self.checked = 0
         self.since_steps = 0
         self.blocked = False
+        self.calibration = None
+
+    def remember(self, observations):
+        # Retain only a small, independent copy of recent on-policy states.
+        self.calibration=sample_observations(observations)
 
     def record(self, reward, died):
         # The only negative component is the original death penalty. A fatal
@@ -85,6 +91,7 @@ class RewardTrend:
         self.matches=self.checked=0
         self.since_steps=steps
         self.blocked=False
+        self.calibration=None
 
 
 def next_architecture(model, expansions):
@@ -99,7 +106,7 @@ def next_architecture(model, expansions):
     return channels,features
 
 
-def expand_in_place(model, channels, features, seed):
+def expand_in_place(model, channels, features, seed, observations=None):
     """Replace only policy+architecture, retaining env, callbacks, RNG and rollout state.
 
     Called after training an entire on-policy batch, before collecting the next.
@@ -111,7 +118,7 @@ def expand_in_place(model, channels, features, seed):
     try:
         with torch.random.fork_rng(devices=[]):
             candidate=resize(model,channels,features,"grow",seed,symmetry_break=True)
-            errors=output_errors(model,candidate,seed)
+            errors=output_errors(model,candidate,seed,observations)
             if not all(math.isfinite(v) and v<=1e-4 for v in errors.values()):
                 raise ValueError(f"Net2Net equivalence failed: {errors}")
             # Keep the original algorithm object: callback.model and the
@@ -141,7 +148,11 @@ def maybe_expand(model, trend, agent, directory, phase, seed):
     # One bounded pre-growth backup per member, never an unbounded collection.
     atomic_save(model,directory/"pre_growth.zip")
     try:
-        errors=expand_in_place(model,*target,seed)
+        if trend.calibration is not None:
+            _,diagnostics=activation_importance(model,trend.calibration)
+            agent["growth_activity"]=diagnostics
+            print(f"[Growth] {agent['name']}: sampled dormant fractions {diagnostics['dormant_fraction']}",flush=True)
+        errors=expand_in_place(model,*target,seed,observations=trend.calibration)
     except ValueError as exc:
         trend.blocked=True
         agent["growth_status"]="equivalence_failed"
@@ -156,10 +167,12 @@ def maybe_expand(model, trend, agent, directory, phase, seed):
     with path.open("a",newline="",encoding="utf-8") as stream:
         writer=csv.writer(stream)
         if stream.tell()==0:
-            writer.writerow(["phase","steps","old_parameters","new_parameters","bonus","loss","net","logits_error","value_error"])
+            writer.writerow(["phase","steps","old_parameters","new_parameters","bonus","loss","net","logits_error","value_error","calibration_states","dormant_fraction"])
         stats=trend.summary()
         writer.writerow([phase,model.num_timesteps,old,agent["parameters"],stats["bonus"],stats["loss"],stats["net"],
-                         errors["logits_max_abs"],errors["values_max_abs"]])
+                         errors["logits_max_abs"],errors["values_max_abs"],
+                         len(trend.calibration) if trend.calibration is not None else 0,
+                         agent.get("growth_activity",{}).get("dormant_fraction",[])])
     print(f"[Growth] {agent['name']}: {old} -> {agent['parameters']} parameters; bonus {stats['bonus']:.2f}, loss {stats['loss']:.2f}, net {stats['net']:+.2f}",flush=True)
     trend.reset(model.num_timesteps)
     return True
