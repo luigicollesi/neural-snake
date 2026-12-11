@@ -1,29 +1,30 @@
-# Neural Snake
+<h1 align="center"><a href="https://github.com/luigicollesi/neural-snake">Neural Snake</a></h1>
 
-[![CI](https://github.com/luigicollesi/neural-snake/actions/workflows/ci.yml/badge.svg)](https://github.com/luigicollesi/neural-snake/actions/workflows/ci.yml)
+<p align="center">
+  <strong>Aprendizado por reforço competitivo · Arquitetura adaptativa · Poda estrutural</strong>
+</p>
 
-**Aprendizado por reforço competitivo, crescimento adaptativo de redes neurais e compressão automática de políticas.**
+<p align="center">
+  <a href="https://github.com/luigicollesi/neural-snake/actions/workflows/ci.yml"><img src="https://github.com/luigicollesi/neural-snake/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.12+"></a>
+  <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-CPU-EE4C2C?logo=pytorch&amp;logoColor=white" alt="PyTorch CPU"></a>
+  <a href="https://stable-baselines3.readthedocs.io/"><img src="https://img.shields.io/badge/Stable--Baselines3-PPO-2088FF" alt="Stable-Baselines3 PPO"></a>
+</p>
 
-Neural Snake é uma plataforma experimental para estudar como agentes neurais aprendem a jogar Snake competitivo sem receber estratégias prontas. O objetivo é desenvolver políticas capazes de competir contra adversários independentes e, depois, encontrar arquiteturas menores e mais rápidas que preservem o desempenho aprendido.
+<p align="center">
+  <a href="#instalação-e-primeiros-passos">Instalação</a> ·
+  <a href="#como-utilizar-a-plataforma">Guia de uso</a> ·
+  <a href="#base-teórica-da-implementação">Metodologia</a> ·
+  <a href="#referências-científicas">Referências</a>
+</p>
 
-A plataforma possui uma interface desktop de treinamento populacional, ferramentas de linha de comando e workflows de pesquisa no GitHub Actions. A versão documentada é a **0.7.3**.
+---
 
-## Sumário
+Neural Snake é uma plataforma experimental para estudar aprendizado competitivo em Snake, adaptação da capacidade de redes neurais e compressão de políticas treinadas. O agente aprende exclusivamente a partir do estado do jogo e das recompensas ambientais, sem estratégias predefinidas, máscaras de ações ou demonstrações humanas.
 
-- [Instalação e primeiros passos](#instalação-e-primeiros-passos)
-- [Como utilizar a plataforma](#como-utilizar-a-plataforma)
-- [Ambiente e regras](#ambiente-e-regras)
-- [Arquitetura neural e PPO](#arquitetura-neural-e-ppo)
-- [Fluxo de treinamento](#fluxo-de-treinamento)
-- [Crescimento adaptativo](#crescimento-adaptativo)
-- [Poda estrutural automática](#poda-estrutural-automática)
-- [Métricas e monitoramento](#métricas-e-monitoramento)
-- [Checkpoints e exportação](#checkpoints-e-exportação)
-- [Experimentos por linha de comando](#experimentos-por-linha-de-comando)
-- [GitHub Actions](#github-actions)
-- [Fundamentação científica](#fundamentação-científica)
-- [Estrutura do projeto](#estrutura-do-projeto)
-- [Limitações e próximos experimentos](#limitações-e-próximos-experimentos)
+O fluxo combina qualificação contra adversários externos, Self-Play populacional, crescimento adaptativo, verificação congelada, poda estrutural e validação independente. O objetivo é encontrar políticas competitivas com o menor custo de inferência compatível com os critérios de desempenho adotados.
+
+**Plataforma desktop em Python, treinamento em CPU e ferramentas CLI para experimentos reproduzíveis.**
 
 ## Instalação e primeiros passos
 
@@ -38,7 +39,7 @@ A plataforma possui uma interface desktop de treinamento populacional, ferrament
 | Docker | Compilação e execução dos adversários gerenciados em containers |
 | Rust/Cargo | Compilação do Snork, se o binário de release ainda não estiver disponível |
 
-O treinamento usa CPU; uma GPU CUDA não é necessária. Os requisitos de Docker e Cargo aplicam-se aos adversários automáticos que dependem dessas ferramentas, não ao simulador puro nem ao treinamento local contra checkpoints.
+O treinamento utiliza CPU; uma GPU CUDA não é necessária. Os requisitos de Docker e Cargo aplicam-se aos adversários automáticos que dependem dessas ferramentas, não ao simulador puro nem ao treinamento local contra checkpoints.
 
 ### Linux (Ubuntu/Debian)
 
@@ -74,7 +75,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m neural_snake.dashboard
 ~~~
 
-A execução nativa completa no Windows ainda não foi validada por testes de integração. O fluxo de referência é Linux.
+O ambiente de referência é Linux. A integração completa no Windows ainda requer validação.
 
 ### Atualização e testes
 
@@ -137,6 +138,22 @@ O painel apresenta a fase atual, porcentagem baseada em objetivos concluídos, t
 Clique em **Parar e salvar** e aguarde a conclusão da etapa segura. O aplicativo não precisa atingir a convergência para exportar checkpoints intermediários. Durante a poda, mudanças ainda não aprovadas coletivamente são revertidas quando a interrupção é tratada normalmente.
 
 Quando o treinador terminar, escolha **Exportar modelos** → **Todos os modelos** ou uma rede individual → **Exportar**. Salve em um diretório permanente, fora da pasta temporária do sistema. Fechar ou iniciar outra sessão pode descartar os arquivos temporários; exporte antes.
+
+## Base teórica da implementação
+
+A implementação integra cinco mecanismos complementares, fundamentados na literatura de aprendizado por reforço e compressão neural.
+
+| Fundamento | Técnica adotada | Benefício pretendido |
+| --- | --- | --- |
+| Aprendizado on-policy [1, 2] | PPO com clipping, GAE e controle de KL | Limitar mudanças excessivas na política |
+| Aprendizado multiagente [3] | Self-Play com políticas independentes e coleta em lotes | Adaptar-se a adversários que também evoluem |
+| Transferência funcional [4] | Net2Net e convoluções identidade | Ampliar capacidade sem reiniciar o comportamento aprendido |
+| Importância estrutural e plasticidade [5–7] | Calibração de ativações, diagnóstico de dormência e poda física | Priorizar a remoção de unidades de baixa contribuição |
+| Avaliação estatística [8] | Comparações pareadas, referência congelada e validação reservada | Reduzir o risco de aceitar regressões por acaso |
+
+Os benefícios apresentados são objetivos de engenharia sustentados pela literatura. Os gráficos de arquitetura e custo expressam relações matemáticas do próprio método; exemplos de ativação são explicitamente hipotéticos. Não representam benchmarks de convergência ou desempenho do Neural Snake.
+
+Consulte as [referências científicas](#referências-científicas) para a relação entre cada artigo e sua aplicação.
 
 ## Ambiente e regras
 
@@ -273,7 +290,7 @@ O relatório informa vitórias, taxa de vitória, desempenho por adversário e r
 
 ## Crescimento adaptativo
 
-O objetivo é evitar começar com uma rede excessivamente grande e ampliar sua capacidade somente quando a evolução observada se tornar lenta.
+O crescimento orientado por tendência de recompensa procura conciliar capacidade representacional e custo computacional. A arquitetura é ampliada individualmente quando a melhoria observada permanece insuficiente.
 
 ### Monitoramento por partida
 
@@ -293,14 +310,9 @@ Se nenhuma condição for satisfeita em **duas comparações consecutivas** entr
 
 ### Expansão com preservação do conhecimento
 
-A expansão é inspirada no método **Net2Net** [4]. Em duas expansões sucessivas, aumenta-se a largura dos filtros convolucionais e da camada densa em 25%, arredondando para cima. Na terceira, adiciona-se uma convolução identidade com a largura da camada precedente. A sequência se repete.
+A expansão é inspirada no método **Net2Net** [4]. Em duas expansões sucessivas, aumenta-se a largura dos filtros convolucionais e da camada densa em 25%, arredondando para cima. Na terceira, adiciona-se uma convolução identidade com a largura da camada precedente. A sequência se repete. O gráfico quantifica as primeiras expansões e apresenta dois candidatos hipotéticos de compressão, com contagens calculadas diretamente das dimensões da CNN.
 
-~~~mermaid
-flowchart LR
-    A["16 / 16<br/>Densa 32"] --> B["20 / 20<br/>Densa 40"]
-    B --> C["25 / 25<br/>Densa 50"]
-    C --> D["25 / 25 / 25<br/>Densa 50"]
-~~~
+![Contagem analítica de parâmetros por arquitetura](docs/assets/architecture-capacity.svg)
 
 Os filtros e neurônios duplicados recebem pesos transferidos. Os pesos de saída são divididos pela multiplicidade de cada unidade, preservando a função inicialmente. Pequenas perturbações compensadas quebram a simetria entre cópias e permitem que aprendam representações diferentes. A nova convolução é inicializada como identidade sobre as ativações não negativas da ReLU.
 
@@ -341,13 +353,15 @@ O mesmo princípio se aplica à população de oito redes. Nenhuma rede atua com
 
 ### Importância funcional
 
-A poda automática calibra a importância das unidades com até 128 estados vivos amostrados por reservoir sampling em até quatro partidas congeladas, separadas dos testes de certificação. As ativações são medidas em lotes pequenos, sem gradientes.
+A seleção estrutural calibra a importância das unidades com até 128 estados vivos amostrados por reservoir sampling em até quatro partidas congeladas, separadas dos testes de certificação. As ativações são medidas em lotes pequenos, sem gradientes.
 
 Para cada unidade, calcula-se uma contribuição aproximada:
 
     importância = média(|ativação após ReLU|) × soma(|pesos de saída|)
 
 Para a camada densa, as massas de pesos dos heads Actor e Critic são normalizadas separadamente antes de somadas. O cálculo é local a cada camada. Unidades menos relevantes para os estados observados são priorizadas para remoção, e os escores são recalculados após cada redução aceita.
+
+![Exemplo didático de importância funcional dos neurônios](docs/assets/neuron-importance.svg)
 
 A heurística é inspirada em pesquisas de importância e plasticidade [5–7]. Não implementa a aproximação de Taylor de Molchanov et al. nem garante encontrar os filtros ótimos. A ferramenta manual resize prune, sem calibração, continua usando magnitude L2 dos pesos de entrada.
 
@@ -391,7 +405,9 @@ Candidatos que falham na triagem podem receber ajuste fino de 2.048 transições
 | Regressão observada | Rejeição imediata se o candidato falha onde a referência tem empate integral |
 | Não inferioridade | Limite inferior conservador ≥ −0,005, com confiança nominal de 95% por avaliação |
 
-O teste utiliza as mesmas seeds, participantes e posições para comparar o candidato e sua referência. Quando o candidato obtém empate integral, não pode haver perda pareada nesse indicador binário; a partida de referência pode ser omitida. Ganhos não observados são tratados conservadoramente como empates. Quando o candidato falha, a referência é executada. Isso reduz o número de partidas por auditoria de até 1.600 para 800 no caso sem falhas.
+O teste utiliza as mesmas seeds, participantes e posições para comparar o candidato e sua referência. Quando o candidato obtém empate integral, não pode haver perda pareada nesse indicador binário; a partida de referência pode ser omitida. Ganhos não observados são tratados conservadoramente como empates. Quando o candidato falha, a referência é executada. O custo para uma avaliação completa é de 800 + F partidas, em que F é o número de falhas do candidato. A economia máxima é de 50% das partidas de comparação, não necessariamente de 50% do tempo total da poda.
+
+![Custo analítico da comparação pareada](docs/assets/paired-evaluation.svg)
 
 O intervalo utiliza limites binomiais exatos conservadores sobre resultados discordantes. O nível de confiança é por avaliação, não uma garantia simultânea sobre todas as tentativas adaptativas. A margem é de 0,5 ponto percentual no indicador de empate integral; não é margem de acurácia de classificação nem de vitória contra todos os adversários possíveis.
 
@@ -540,7 +556,7 @@ O resume restaura política e otimizador pelo SB3, mas inicia novos jogos e flux
 
 Os workflows de pesquisa são manuais e possuem orçamento limitado. O artefato training contém modelos e resultados do treino; o workflow de resize gera candidatos e relatórios, não uma promoção automática. Preserve artefatos importantes fora do GitHub Actions, pois possuem retenção limitada. O CI não executa o ciclo populacional até a convergência e não comprova desempenho competitivo.
 
-## Fundamentação científica
+## Referências científicas
 
 A plataforma combina resultados da literatura com decisões de engenharia próprias. As referências fundamentam os mecanismos, não comprovam a eficácia específica desta implementação em Snake.
 
@@ -548,7 +564,7 @@ A plataforma combina resultados da literatura com decisões de engenharia própr
 | --- | --- |
 | [1] Schulman et al., *Proximal Policy Optimization Algorithms* (2017). [Artigo](https://arxiv.org/abs/1707.06347) | PPO, clipping e atualização por lotes |
 | [2] Engstrom et al., *Implementation Matters in Deep Policy Gradients* (ICLR 2020). [Artigo](https://arxiv.org/abs/2005.12729) | Importância dos detalhes de implementação e estabilidade |
-| [3] Yu et al., *The Surprising Effectiveness of PPO in Cooperative Multi-Agent Games* (NeurIPS 2022). [Artigo](https://proceedings.neurips.cc/paper_files/paper/2022/hash/9c1535a02f0ce079433344e14d910597-Abstract.html) | Motivação para controlar a reutilização das trajetórias e as épocas PPO; aqui utiliza-se PPO independente, não MAPPO |
+| [3] Yu et al., *The Surprising Effectiveness of PPO in Cooperative Multi-Agent Games* (NeurIPS 2022). [Artigo](https://proceedings.neurips.cc/paper/2022/hash/9c1535a02f0ce079433344e14d910597-Abstract-Datasets_and_Benchmarks.html) | Motivação para controlar a reutilização das trajetórias e as épocas PPO; aqui utiliza-se PPO independente, não MAPPO |
 | [4] Chen, Goodfellow e Shlens, *Net2Net: Accelerating Learning via Knowledge Transfer* (ICLR 2016). [Artigo](https://arxiv.org/abs/1511.05641) | Crescimento com preservação inicial da função |
 | [5] Molchanov et al., *Importance Estimation for Neural Network Pruning* (CVPR 2019). [Artigo](https://openaccess.thecvf.com/content_CVPR_2019/html/Molchanov_Importance_Estimation_for_Neural_Network_Pruning_CVPR_2019_paper.html) | Motivação para poda estruturada baseada em importância |
 | [6] Sokar et al., *The Dormant Neuron Phenomenon in Deep Reinforcement Learning* (ICML 2023). [Artigo](https://proceedings.mlr.press/v202/sokar23a.html) | Diagnóstico da atividade dos neurônios |
@@ -589,3 +605,4 @@ Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readt
 - Os adversários externos não são distribuídos no projeto. O preflight verifica comunicação e compatibilidade inicial, não comprova força competitiva, compatibilidade em partidas inteiras ou segurança da cadeia de dependências. Consulte as licenças originais antes de redistribuir seus códigos ou imagens.
 
 O projeto é um laboratório experimental: testes automatizados verificam contratos e regressões, não substituem experimentos prolongados. A próxima etapa de pesquisa é comparar configurações com várias seeds e intervalos de confiança, incluindo custo computacional e qualidade do desempenho.
+

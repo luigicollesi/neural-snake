@@ -1,6 +1,6 @@
 # Contratos técnicos e operação
 
-Este documento complementa o [README](../README.md), que descreve o fluxo e os algoritmos vigentes na versão 0.7.3. Não é uma especificação de funcionalidades planejadas.
+Este documento complementa o [README](../README.md), que descreve o fluxo e os algoritmos adotados pelo projeto. Não é uma especificação de funcionalidades planejadas.
 
 ## Contratos do simulador
 
@@ -13,7 +13,7 @@ Este documento complementa o [README](../README.md), que descreve o fluxo e os a
 
 - O PPO é on-policy: os pesos ficam fixos durante a coleta de um lote e suas trajetórias são usadas em uma única rodada de otimização. A coleta de qualificação pode cruzar episódios; o Self-Play acumula trajetórias completas com GAE independente por episódio.
 - O crescimento ocorre após uma atualização completa. A função inicial é verificada por logits e valores, incluindo estados reais amostrados, e o ambiente e o contador de passos não são reiniciados. O otimizador é reconstruído em função das dimensões.
-- A poda populacional usa ranking de contribuição funcional; a poda manual mantém ranking por norma L2 de entrada. A redução física preserva profundidade, ajusta os tensores dependentes e reinicializa o otimizador. Os modelos congelados permanecem inalterados durante o ajuste fino.
+- A poda populacional emprega ranking de contribuição funcional; a poda manual mantém ranking por norma L2 de entrada. A redução física preserva profundidade, ajusta os tensores dependentes e reinicializa o otimizador. Os modelos congelados permanecem inalterados durante o ajuste fino.
 - A comparação manual usa win rate e correção Bonferroni entre matchups; a poda populacional usa empate integral e auditoria pareada conservadora, com referência anterior à poda. A busca sequencial é local. A validação externa não é usada para escolher candidatos.
 - Não é possível concluir equivalência universal a partir de um intervalo de confiança finito. Os limiares, larguras e orçamentos são escolhas experimentais, sujeitas a validação empírica.
 
