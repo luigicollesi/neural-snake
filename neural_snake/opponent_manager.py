@@ -46,6 +46,36 @@ def dockerfile_content(slug, path, recipe):
         content, count = re.subn(pattern,lambda m:b"ENV DISABLE_BOOTSNAP_COMPILE_CACHE=1\n"+m.group(),content,count=1)
         if count!=1:
             raise RuntimeError("Snek Dockerfile changed; cannot apply Bootsnap compatibility fix safely")
+    if slug=="the-very-hungry-caterpillar" and b"FROM debian:bullseye" in content:
+        # Bullseye LTS ended in 2026; use the same supported distribution in
+        # both stages to avoid mixing compiler/runtime ABIs.
+        normalized=content.replace(b"\r\n",b"\n")
+        builder=(b"FROM debian:bullseye as builder\n\n"
+                 b"# Update existing packages.\n"
+                 b"RUN apt-get update\nRUN apt-get upgrade -y\n\n"
+                 b"# Install build tools and dev libraries.\n"
+                 b"RUN apt-get install -y g++ cmake git libcurl4-openssl-dev libssl-dev")
+        runtime=(b"FROM debian:bullseye\n\n"
+                 b"# Update existing packages.\n"
+                 b"RUN apt-get update\nRUN apt-get upgrade -y")
+        if normalized.count(builder)!=1 or normalized.count(runtime)!=1:
+            raise RuntimeError("Caterpillar Dockerfile changed; cannot apply Debian compatibility fix safely")
+        content=normalized.replace(builder,
+            b"FROM debian:bookworm as builder\n\n"
+            b"RUN apt-get update && apt-get install -y g++ cmake git libcurl4-openssl-dev libssl-dev "
+            b"&& rm -rf /var/lib/apt/lists/*")
+        content=content.replace(runtime,
+            b"FROM debian:bookworm-slim\n\n"
+            b"RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 libssl3 libcurl4 "
+            b"&& rm -rf /var/lib/apt/lists/*")
+        # Preserve upstream build/test instructions and fail if shared libraries
+        # required by the server are missing in the runtime image.
+        copy=b"COPY --from=builder /build/battlesnake_hungry /app/\n"
+        if content.count(copy)!=1:
+            raise RuntimeError("Caterpillar binary path changed")
+        content=content.replace(copy,copy+
+            b"RUN ldd /app/battlesnake_hungry > /tmp/hungry-libs && cat /tmp/hungry-libs "
+            b"&& ! grep -q 'not found' /tmp/hungry-libs && rm /tmp/hungry-libs\n")
     return content
 
 

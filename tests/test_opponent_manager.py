@@ -172,3 +172,43 @@ def test_snek_unknown_dockerfile_fails_explicitly(tmp_path):
     path.write_text("FROM ruby:3.0\n")
     with pytest.raises(RuntimeError,match="changed"):
         dockerfile_content("snek",path,None)
+
+
+def test_caterpillar_bookworm_recipe_preserves_upstream_build_and_tests(tmp_path):
+    from neural_snake.opponent_manager import dockerfile_content
+    path=tmp_path/"Dockerfile"
+    original=(
+        "FROM debian:bullseye as builder\n\n"
+        "# Update existing packages.\n"
+        "RUN apt-get update\nRUN apt-get upgrade -y\n\n"
+        "# Install build tools and dev libraries.\n"
+        "RUN apt-get install -y g++ cmake git libcurl4-openssl-dev libssl-dev\n"
+        "RUN cmake --build /build --target battlesnake_hungry\n"
+        "RUN cd /build/ && /build/battlesnake_hungry_test\n"
+        "FROM debian:bullseye\n\n"
+        "# Update existing packages.\n"
+        "RUN apt-get update\nRUN apt-get upgrade -y\n"
+        "COPY --from=builder /build/battlesnake_hungry /app/\n"
+        'CMD ["/app/battlesnake_hungry"]\n'
+    ).encode()
+    path.write_bytes(original)
+    fixed=dockerfile_content("the-very-hungry-caterpillar",path,None)
+    assert b"bullseye" not in fixed
+    assert b"FROM debian:bookworm as builder" in fixed
+    assert b"FROM debian:bookworm-slim" in fixed
+    assert fixed.count(b"RUN apt-get update && apt-get install")==2
+    assert b"libssl3 libcurl4" in fixed
+    assert b"RUN cd /build/ && /build/battlesnake_hungry_test" in fixed
+    assert b"RUN ldd /app/battlesnake_hungry" in fixed
+    assert b'CMD ["/app/battlesnake_hungry"]' in fixed
+    assert path.read_bytes()==original
+    path.write_bytes(fixed)
+    assert dockerfile_content("the-very-hungry-caterpillar",path,None)==fixed
+
+
+def test_caterpillar_unknown_legacy_recipe_rejected(tmp_path):
+    from neural_snake.opponent_manager import dockerfile_content
+    path=tmp_path/"Dockerfile"
+    path.write_text("FROM debian:bullseye\n")
+    with pytest.raises(RuntimeError,match="changed"):
+        dockerfile_content("the-very-hungry-caterpillar",path,None)
