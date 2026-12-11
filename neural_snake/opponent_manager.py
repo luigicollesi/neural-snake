@@ -68,6 +68,14 @@ def dockerfile_content(slug, path, recipe):
             b"FROM debian:bookworm-slim\n\n"
             b"RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 libssl3 libcurl4 "
             b"&& rm -rf /var/lib/apt/lists/*")
+        # Configure a single-config Linux build using CMAKE_BUILD_TYPE.
+        # --config is only accepted by cmake --build, not configure.
+        old_config=b"RUN /usr/bin/cmake --config Release -H/src -B/build\n"
+        new_config=b"RUN /usr/bin/cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release\n"
+        if content.count(old_config)==1:
+            content=content.replace(old_config,new_config)
+        elif content.count(new_config)!=1:
+            raise RuntimeError("Caterpillar CMake configure command changed")
         # Preserve upstream build/test instructions and fail if shared libraries
         # required by the server are missing in the runtime image.
         copy=b"COPY --from=builder /build/battlesnake_hungry /app/\n"

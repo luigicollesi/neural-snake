@@ -186,6 +186,7 @@ def test_caterpillar_bookworm_recipe_preserves_upstream_build_and_tests(tmp_path
         "RUN apt-get update\nRUN apt-get upgrade -y\n\n"
         "# Install build tools and dev libraries.\n"
         "RUN apt-get install -y g++ cmake git libcurl4-openssl-dev libssl-dev\n"
+        "RUN /usr/bin/cmake --config Release -H/src -B/build\n"
         "RUN cmake --build /build --target battlesnake_hungry\n"
         "RUN cd /build/ && /build/battlesnake_hungry_test\n"
         "FROM debian:bullseye\n\n"
@@ -201,6 +202,9 @@ def test_caterpillar_bookworm_recipe_preserves_upstream_build_and_tests(tmp_path
     assert b"FROM debian:bookworm-slim" in fixed
     assert fixed.count(b"RUN apt-get update && apt-get install")==2
     assert b"libssl3 libcurl4" in fixed
+    assert b"RUN /usr/bin/cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release" in fixed
+    assert b"cmake --config Release" not in fixed
+    assert b"RUN cmake --build /build --target battlesnake_hungry" in fixed
     assert b"RUN cd /build/ && /build/battlesnake_hungry_test" in fixed
     assert b"RUN ldd /app/battlesnake_hungry" in fixed
     assert b'CMD ["/app/battlesnake_hungry"]' in fixed
