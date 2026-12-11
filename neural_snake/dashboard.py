@@ -302,11 +302,13 @@ class Dashboard:
         summary=ttk.Frame(outer)
         summary.pack(fill="x",pady=(0,10))
         self.metrics={}
+        self.metric_titles={}
         for i,(key,title) in enumerate((("qualified","Qualificados"),("matches","Partidas de treino"),("cycle","Ciclos"),("elapsed","Tempo ativo"))):
             summary.columnconfigure(i,weight=1,uniform="metric")
             card=tk.Frame(summary,bg=PANEL,padx=12,pady=9)
             card.grid(row=0,column=i,sticky="ew",padx=(0,6))
-            tk.Label(card,text=title,bg=PANEL,fg=MUTED,anchor="w").pack(fill="x")
+            self.metric_titles[key]=tk.StringVar(value=title)
+            tk.Label(card,textvariable=self.metric_titles[key],bg=PANEL,fg=MUTED,anchor="w").pack(fill="x")
             var=tk.StringVar(value="—")
             tk.Label(card,textvariable=var,bg=PANEL,fg=TEXT,font=("TkDefaultFont",17,"bold"),anchor="w").pack(fill="x")
             self.metrics[key]=var
@@ -710,7 +712,7 @@ class Dashboard:
                         self.status.set("Interrompido com segurança")
                         self.detail.set("Modelos salvos até o último ponto seguro, quando disponíveis.")
                     elif completed:
-                        self.status.set("Treinamento e validação concluídos")
+                        self.status.set("Experimento concluído" if self.population_data.get("experiment") else "Treinamento e validação concluídos")
                         self.detail.set("Orçamento experimental concluído; compare métricas e exporte os modelos." if self.population_data.get("experiment") else "A população atingiu a condição de convergência e concluiu a avaliação independente.")
                     else:
                         self.status.set("Execução encerrada — objetivo não confirmado")
@@ -791,7 +793,10 @@ class Dashboard:
         self.update_table(agents,data["opponent_count"])
 
     def update_table(self,agents,total):
-        experimental=bool((self.population_data or {}).get("experiment"))
+        experimental=bool((self.population_data or {}).get("experiment")) if self.population_data else self.players.get()=="Experimento 1x1"
+        self.metric_titles["qualified"].set("Orçamento concluído" if experimental else "Qualificados")
+        self.metric_titles["cycle"].set("Rotações" if experimental else "Ciclos")
+        self.table.heading("model",text="Rede / método" if experimental else "Rede / parâm.")
         for col,label in (("coverage","Transições" if experimental else "Progresso"),("draws","Turnos" if experimental else "Integ."),("validation","Frutas" if experimental else "Validação")):
             self.table.heading(col,text=label)
         self.chart_title.set("SOBREVIVÊNCIA  /  por transições" if experimental else "OCUPAÇÃO  /  últimas partidas")

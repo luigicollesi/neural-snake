@@ -160,3 +160,13 @@ def test_reward_profile_is_passed_to_worker(tmp_path):
     cmd=dashboard.population_command(tmp_path,2,["battlesnake:snork@auto","battlesnake:snek@auto"],["battlesnake:hovering-hobbs@auto"],42,profile)
     assert cmd[cmd.index("--reward-config")+1]==str(profile)
     assert dashboard.RewardConfig.load(profile).wall==-15
+
+
+def test_experimental_command_and_budget(tmp_path):
+    cmd=dashboard.experiment_command(tmp_path,["battlesnake:snek@auto","battlesnake:snork@auto"],42,tmp_path/"rewards.json")
+    assert "neural_snake.experiment" in cmd
+    assert "--validation" not in cmd
+    agents=[dict(name=n,steps=256,status="queued") for n in "ABCD"]
+    state=dict(experiment=True,phase="experiment",budget=512,agents=agents)
+    assert dashboard.phase_progress(state,{})[:2]==(1024,2048)
+    assert dashboard.member_progress(state,agents[0])=="256/512"

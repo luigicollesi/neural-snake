@@ -24,6 +24,13 @@ def test_experiment_isolates_manual_endpoints():
 def test_four_method_experiment_equal_steps_and_checkpoints(tmp_path,monkeypatch):
     import neural_snake.experiment as experiment
     monkeypatch.setattr(experiment,"SLICE",32)
+    original=experiment.create_experiment_model
+    def create(*args):
+        model=original(*args)
+        if isinstance(model,DoubleDQN):
+            model.learning_starts=32
+        return model
+    monkeypatch.setattr(experiment,"create_experiment_model",create)
     args=Namespace(output=tmp_path,opponent=["battlesnake:snek@auto","battlesnake:snork@auto"],
                    seed=7,steps=64,channels=[4],features=8,reward_config=None)
     calls=[]
@@ -42,4 +49,6 @@ def test_four_method_experiment_equal_steps_and_checkpoints(tmp_path,monkeypatch
     model=DoubleDQN.load(tmp_path/"model_D.zip",device="cpu")
     assert model.num_timesteps==64
     assert state["agents"][3]["replay_size"]==64
+    assert model._n_updates>0
+    assert state["agents"][3]["optimizer_updates"]==model._n_updates
     assert json.loads((tmp_path/"population.json").read_text())["experiment"]

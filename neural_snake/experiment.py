@@ -172,7 +172,7 @@ def run(args, pool_factory=None):
                 stack.callback(env.close)
                 model=create_experiment_model(i,env,args.channels,args.features,args.seed,args.steps)
                 models.append(model)
-                agent["parameters"]=parameters(model.q_net) if i==3 else parameters(model)
+                agent["parameters"]=sum(p.numel() for p in model.q_net.parameters()) if i==3 else parameters(model)
                 directory=output/agent["name"]
                 directory.mkdir()
                 monitor=ExperimentTelemetry(directory,state,agent,[opponent_name(p) for p in args.opponent],
