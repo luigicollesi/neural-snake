@@ -1,4 +1,4 @@
-<h1 align="center"><a href="https://github.com/luigicollesi/neural-snake">Neural Snake</a></h1>
+![Contagem analítica de parâmetros por arquitetura](docs/assets/neural-snake-title.svg)
 
 <p align="center">
   <strong>Aprendizado por reforço competitivo · Arquitetura adaptativa · Poda estrutural</strong>
