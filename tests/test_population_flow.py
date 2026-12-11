@@ -1,0 +1,66 @@
+"""Controller tests with scripted outcomes; PPO math is covered separately."""
+import json
+from types import SimpleNamespace
+import pytest
+
+from neural_snake import population
+
+
+@pytest.mark.parametrize("scenario",["unqualified","retry","incomplete_validation"])
+def test_population_stage_gates(tmp_path,monkeypatch,scenario):
+    args=SimpleNamespace(output=tmp_path,players=2,seed=42,channels=[4],features=8,
+                         matches=2,opponent=["train1","train2"],validation=["heldout"],
+                         validation_rounds=1)
+    calls={"qualify":0,"learn":0,"verify":0,"update":0,"validate":0}
+    class Model:
+        num_timesteps=0
+        def get_env(self):
+            return SimpleNamespace(close=lambda:None)
+    monkeypatch.setattr(population,"validate_pools",lambda *a:None)
+    monkeypatch.setattr(population,"load_opponents",lambda refs:[object() for _ in refs])
+    monkeypatch.setattr(population,"make_vec_env",lambda *a,**k:None)
+    monkeypatch.setattr(population,"create_model",lambda *a:Model())
+    monkeypatch.setattr(population,"atomic_save",lambda model,path:path.write_bytes(b"test"))
+
+    def qualify(model,monitor,goal,directory):
+        calls["qualify"]+=1
+        if scenario=="unqualified" and calls["qualify"]==2:
+            return "match_limit"
+        return "all_opponents_beaten"
+
+    def play(models,group,seed,*,learn,on_frame):
+        key="learn" if learn else "verify"
+        calls[key]+=1
+        # All learning rounds fill the board, first frozen match fails in retry case.
+        success=learn or scenario!="retry" or calls["verify"]>1
+        return dict(group=list(group),winner=None,full_board_draw=success,turns=10,
+                    occupancy=1.0 if success else .5,rewards={str(i):0.0 for i in group},
+                    survivors=list(group)),{i:object() for i in group} if learn else {}
+
+    def update(models,buffers):
+        assert set(buffers)==set(range(4))
+        calls["update"]+=1
+
+    def validate(*a,**k):
+        calls["validate"]+=1
+        return {"complete":scenario!="incomplete_validation"}
+
+    monkeypatch.setattr(population,"train_matches",qualify)
+    monkeypatch.setattr(population,"play_match",play)
+    monkeypatch.setattr(population,"update_round",update)
+    monkeypatch.setattr(population,"validate",validate)
+    population.run(args)
+    state=json.loads((tmp_path/"population.json").read_text())
+    assert calls["qualify"]==4
+    if scenario=="unqualified":
+        assert state["reason"]=="qualification_incomplete"
+        assert calls["learn"]==calls["verify"]==calls["validate"]==0
+    elif scenario=="retry":
+        assert state["phase"]=="completed"
+        assert state["reason"]=="full_board_verified"
+        assert calls["learn"]==12 and calls["update"]==6
+        assert calls["verify"]==7 and calls["validate"]==4
+    else:
+        assert state["phase"]=="stopped"
+        assert state["reason"]=="validation_incomplete"
+        assert calls["learn"]==6 and calls["validate"]==4

@@ -46,15 +46,16 @@ def test_full_board_terminal_preserves_rewards():
     assert rewards==[0.1,0,0,0]
 
 
-def test_two_matches_learn_independently_after_round(tmp_path):
+@pytest.mark.parametrize('players',[2,4])
+def test_two_matches_learn_independently_after_round(tmp_path,players):
     torch.set_num_threads(1)
     env=make_vec_env(SnakeEnv,n_envs=1)
-    models=[create_model(env,[4],8,42+i) for i in range(4)]
+    models=[create_model(env,[4],8,42+i) for i in range(players*2)]
     for model in models:
         model.set_logger(configure(folder=str(tmp_path),format_strings=[]))
     before=[{k:v.clone() for k,v in m.policy.state_dict().items()} for m in models]
     buffers={}
-    for group in schedule(2)[0]:
+    for group in schedule(players)[0]:
         result,part=play_match(models,group,1,learn=True,max_turns=4)
         buffers.update(part)
         assert set(part)==set(group)
@@ -70,8 +71,11 @@ def test_two_matches_learn_independently_after_round(tmp_path):
         assert m.num_timesteps>0 and m._n_updates>0
         assert all(torch.isfinite(v).all() for v in m.policy.state_dict().values())
     steps=[m.num_timesteps for m in models]
-    play_match(models,(0,1),2,learn=False,max_turns=3)
+    frozen=[{k:v.clone() for k,v in m.policy.state_dict().items()} for m in models]
+    play_match(models,tuple(range(players)),2,learn=False,max_turns=3)
     assert steps==[m.num_timesteps for m in models]
+    for m,weights in zip(models,frozen):
+        assert all(torch.equal(v,m.policy.state_dict()[k]) for k,v in weights.items())
     env.close()
 
 
