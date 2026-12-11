@@ -619,4 +619,4 @@ Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readt
 O projeto é um laboratório experimental: testes automatizados verificam contratos e regressões, não substituem experimentos prolongados. A próxima etapa de pesquisa é comparar configurações com várias seeds e intervalos de confiança, incluindo custo computacional e qualidade do desempenho.
 
 
-O diagnóstico de mortes é exclusivamente observacional: inversão de direção, parede, corpo próprio, corpo adversário, disputa de cabeças e fome. Uma morte pode ter causas simultâneas. Esses dados são registrados nos logs e CSVs, mas não são fornecidos à política, não alteram o tensor de entrada nem a recompensa, e não bloqueiam nenhuma ação.
+O motor classifica as causas das mortes: inversão de direção, parede, corpo próprio, corpo adversário, disputa de cabeças e fome. Uma morte pode ter causas simultâneas. Essas classificações são registradas nos logs e CSVs e determinam a penalização configurada após a ação; não são fornecidas como características de entrada, não alteram o tensor de observação e não bloqueiam nenhuma ação.

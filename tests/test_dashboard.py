@@ -157,6 +157,6 @@ def test_pruning_progress_is_not_compression_target():
 def test_reward_profile_is_passed_to_worker(tmp_path):
     profile=tmp_path/"rewards.json"
     dashboard.RewardConfig(wall=-15).save(profile)
-    cmd=dashboard.population_command(tmp_path,2,["train1","train2"],["heldout"],42,profile)
+    cmd=dashboard.population_command(tmp_path,2,["battlesnake:snork@auto","battlesnake:snek@auto"],["battlesnake:hovering-hobbs@auto"],42,profile)
     assert cmd[cmd.index("--reward-config")+1]==str(profile)
     assert dashboard.RewardConfig.load(profile).wall==-15
