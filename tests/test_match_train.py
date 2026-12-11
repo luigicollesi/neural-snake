@@ -111,7 +111,15 @@ def test_interleaved_sessions_keep_independent_progress(tmp_path):
 def test_dynamic_rollout_preserves_optimizer_and_trains_short_minibatches(tmp_path):
     from neural_snake.match_train import match_batches
     torch.set_num_threads(1)
-    pool=[lambda obs:0,lambda obs:0]
+    def safe_opponent(obs):
+        import numpy as np
+        y,x=np.argwhere(obs[0]==1)[0]
+        for action,(dx,dy) in enumerate(((0,-1),(0,1),(-1,0),(1,0))):
+            nx,ny=x+dx,y+dy
+            if 0<=nx<15 and 0<=ny<15 and obs[1,ny,nx]==0 and obs[3,ny,nx]==0 and obs[4,ny,nx]==0:
+                return action
+        raise AssertionError("No safe move on initial board")
+    pool=[safe_opponent,safe_opponent]
     env=make_vec_env(lambda:SnakeEnv(players=2,max_turns=1,track_board=True,
                          opponent_pool=pool,rotation=Rotation(2,1)),n_envs=1,seed=12)
     model=PPO("MlpPolicy",env,n_steps=8,batch_size=8,n_epochs=1,device="cpu",seed=12)

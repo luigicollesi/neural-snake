@@ -66,3 +66,12 @@ def test_disabled_telemetry_has_no_board():
     env.reset(seed=5)
     _, _, _, _, info = env.step(0)
     assert "terminal_board" not in info
+
+
+def test_resume_keeps_existing_csv_header(tmp_path):
+    from neural_snake.telemetry import append_rows
+    path=tmp_path/"history.csv"
+    path.write_text("steps,mean_reward\n1,-10\n",encoding="utf-8")
+    append_rows(path,[dict(steps=2,rollout_size=32,mean_reward=-9)])
+    rows=list(csv.DictReader(path.read_text().splitlines()))
+    assert rows==[dict(steps="1",mean_reward="-10"),dict(steps="2",mean_reward="-9")]

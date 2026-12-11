@@ -29,6 +29,20 @@ def write_json(path, data):
     temporary.replace(path)
 
 
+def append_rows(path, rows):
+    """Preserve existing CSV schemas on individual checkpoint resume."""
+    if not rows:
+        return
+    with path.open("a+",newline="",encoding="utf-8") as stream:
+        stream.seek(0)
+        header=next(csv.reader(stream),None)
+        stream.seek(0,2)
+        writer=csv.DictWriter(stream,fieldnames=header or list(rows[0]),extrasaction="ignore")
+        if not header:
+            writer.writeheader()
+        writer.writerows(rows)
+
+
 class Telemetry(BaseCallback):
     """Record real training games, rolling metrics and a safe stop request."""
     def __init__(self, directory, target_steps, interval=0.25, goal=None, opponent_names=(), record_replay=True):
@@ -90,11 +104,7 @@ class Telemetry(BaseCallback):
                       f"survived {survived}/{turns} turns | fruits {fruits} | reward {reward:+.2f} | "
                       f"cause {'+'.join(causes) or '-'} | trained {self.completed_steps} | vs {lineup}",flush=True)
         if rows:
-            with (self.directory/"matches.csv").open("a",newline="",encoding="utf-8") as stream:
-                writer=csv.DictWriter(stream,fieldnames=list(rows[0]))
-                if stream.tell()==0:
-                    writer.writeheader()
-                writer.writerows(rows)
+            append_rows(self.directory/"matches.csv",rows)
         current = snapshot(self.training_env.get_attr("game", indices=0)[0])
         terminal = infos[0].get("terminal_board")
         if self.record_replay:
@@ -152,11 +162,7 @@ class Telemetry(BaseCallback):
                         lineup=' / '.join(self.opponent_names[i] for i in lineup) if self.opponent_names else str(lineup))
         if force or now-self.last_history >= 1:
             path = self.directory / "history.csv"
-            with path.open("a", newline="", encoding="utf-8") as stream:
-                writer = csv.DictWriter(stream, fieldnames=list(data))
-                if stream.tell() == 0:
-                    writer.writeheader()
-                writer.writerow(data)
+            append_rows(path,[data])
             self.last_history = now
         write_json(self.directory / "live.json", {**data, "board": self.board})
         self.last_publish = now
