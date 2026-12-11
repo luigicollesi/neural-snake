@@ -19,6 +19,9 @@ ACCENT = "#52d8a0"
 COLORS = ("#52d8a0","#60a5fa","#f5c76b","#c4a0ff","#f28db1","#5ed6e4","#f59f72","#a9c86f")
 PHASES = ("qualification","self_play","verification","validation","completed")
 PHASE_NAMES = ("Qualificação","Self-Play","Verificação","Validação","Concluído")
+EVENT_NAMES = {"death":"Morte","win":"Vitória","fruit":"Fruta","full_board_draw":"Integral"}
+EVENT_COLORS = {"death":"#ff777e","win":ACCENT,"fruit":"#f5c76b","full_board_draw":"#5ed6e4"}
+EVENT_ORDER = ("death","win","full_board_draw","fruit")
 STATUS_NAMES = {"pending":"Aguardando","training":"Treinando","qualified":"Qualificado",
                 "manual_stop":"Interrompido","match_limit":"Não qualificado"}
 
@@ -89,6 +92,12 @@ def phase_progress(data, reports):
     return 0,0,"Treinamento interrompido"
 
 
+def next_clip(events, seen):
+    """Oldest unseen category first, preventing starvation by frequent events."""
+    candidates=[clip for kind,clip in events.items() if clip["id"]>seen.get(kind,0)]
+    return min(candidates,key=lambda clip:clip["id"]) if candidates else None
+
+
 class Dashboard:
     def __init__(self, root):
         self.root=root
@@ -103,6 +112,9 @@ class Dashboard:
         self.opponents=()
         self.validation=()
         self.poll_id=None
+        self.highlight_data={}
+        self.playbacks={}
+        self.display_names=list("ABCD")
         self.last_phase=None
         self.last_sizes=None
         from .opponents import load_catalogue, CATALOGUE
@@ -181,14 +193,15 @@ class Dashboard:
             self.metrics[key]=var
         content=ttk.Frame(outer)
         content.pack(fill="both",expand=True)
-        content.columnconfigure(0,weight=3,uniform="main")
+        content.columnconfigure(0,weight=4,uniform="main")
         content.columnconfigure(1,weight=2,uniform="main")
         content.rowconfigure(0,weight=1)
         left=ttk.Frame(content)
         left.grid(row=0,column=0,sticky="nsew",padx=(0,10))
-        ttk.Label(left,text="ARENAS  /  amostragem ao vivo",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(0,5))
+        ttk.Label(left,text="DESTAQUES  /  M: morte · V: vitória · I: integral · F: fruta",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(0,5))
         self.board=tk.Canvas(left,bg=PANEL,highlightthickness=0)
         self.board.pack(fill="both",expand=True)
+        self.board.bind("<Button-1>",self.select_highlight)
         right=ttk.Frame(content)
         right.grid(row=0,column=1,sticky="nsew")
         ttk.Label(right,text="POPULAÇÃO",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(0,5))
@@ -207,7 +220,7 @@ class Dashboard:
         self.refresh_library()
         self.refresh_idle()
         root.protocol("WM_DELETE_WINDOW",self.close)
-        self.poll_id=root.after(500,self.poll)
+        self.poll_id=root.after(250,self.poll)
 
     def refresh_library(self):
         from .opponents import catalogue_refs
@@ -221,7 +234,8 @@ class Dashboard:
         count=4 if self.players.get()=="1x1" else 8
         self.detail.set(f"{count} redes independentes • sem limite de treinamento • conclusão por convergência")
         self.metrics["qualified"].set(f"0 / {count}")
-        self.update_table([dict(name=chr(65+i),status="pending",covered=0,self_matches=0) for i in range(count)],0)
+        self.display_names=[chr(65+i) for i in range(count)]
+        self.update_table([dict(name=name,status="pending",covered=0,self_matches=0) for name in self.display_names],0)
         self.last_sizes=None
 
     def edit_catalogue(self):
@@ -345,6 +359,9 @@ class Dashboard:
         self.population_data=None
         self.reports={}
         self.occupancy=[]
+        self.highlight_data={}
+        self.playbacks={}
+        self.display_names=[chr(65+i) for i in range(players*2)]
         self.stamps={}
         self.last_phase=None
         self.last_sizes=None
@@ -431,6 +448,13 @@ class Dashboard:
                     changed=True
                 if changed and self.population_data:
                     self.update_population()
+                for name in self.display_names:
+                    filename=f"highlights_{name}.json"
+                    if self.changed(filename):
+                        highlights=read_json(self.directory/filename)
+                        if highlights:
+                            self.highlight_data[name]=highlights
+                            changed=True
                 if self.process is not None and self.process.poll() is not None:
                     code=self.process.wait()
                     self.process=None
@@ -455,14 +479,17 @@ class Dashboard:
                     self.export_button.configure(state="normal" if self.has_checkpoint() else "disabled")
                     self.log.set("Exporte os modelos antes de fechar ou iniciar outra sessão.")
             sizes=(self.board.winfo_width(),self.board.winfo_height(),self.chart.winfo_width(),self.chart.winfo_height())
-            if changed or sizes!=self.last_sizes:
-                self.last_sizes=sizes
+            resized=sizes!=self.last_sizes
+            self.last_sizes=sizes
+            playing=self.advance_highlights()
+            if changed or resized or playing:
                 self.draw_arenas()
+            if changed or resized:
                 self.draw_chart()
         except (OSError,ValueError,KeyError) as exc:
             self.log.set(f"Falha na leitura da telemetria: {exc}")
         finally:
-            self.poll_id=self.root.after(500,self.poll)
+            self.poll_id=self.root.after(250,self.poll)
 
     def set_phase(self,phase):
         if phase in PHASES:
@@ -474,6 +501,7 @@ class Dashboard:
     def update_population(self):
         data=self.population_data
         agents=data["agents"]
+        self.display_names=[a["name"] for a in agents]
         phase=data["phase"]
         self.set_phase(phase)
         progress,total,label=phase_progress(data,self.reports)
@@ -511,47 +539,127 @@ class Dashboard:
             else:
                 self.table.insert("","end",iid=a["name"],values=vals,tags=(str(i),))
 
+    def playback(self,name):
+        return self.playbacks.setdefault(name,dict(clip=None,index=0,hold=0,seen={}))
+
+    def start_clip(self,name,clip):
+        state=self.playback(name)
+        state.update(clip=clip,index=0,hold=0)
+        state["seen"][clip["kind"]]=clip["id"]
+
+    def advance_highlights(self):
+        changed=False
+        for name in self.display_names:
+            state=self.playback(name)
+            clip=state["clip"]
+            if clip and state["index"]<len(clip["frames"])-1:
+                state["index"]+=1
+                changed=True
+                continue
+            if clip and state["hold"]<3:
+                state["hold"]+=1
+                continue
+            events=self.highlight_data.get(name,{}).get("events",{})
+            candidate=next_clip(events,state["seen"])
+            if candidate:
+                self.start_clip(name,candidate)
+                changed=True
+        return changed
+
+    def select_highlight(self,event):
+        # One binding for the entire canvas lifetime.
+        for tag in self.board.gettags("current"):
+            if tag.startswith("event:"):
+                _,name,kind=tag.split(":")
+                clip=self.highlight_data.get(name,{}).get("events",{}).get(kind)
+                if clip:
+                    self.start_clip(name,clip)
+                    self.draw_arenas()
+                return
+
     def draw_arenas(self):
         canvas=self.board
         canvas.delete("all")
         w,h=canvas.winfo_width(),canvas.winfo_height()
-        data=self.population_data or {}
-        active=[(i,a) for i,a in enumerate(data.get("arenas",[])) if a]
-        if not active:
-            canvas.create_text(w/2,h/2,text="Aguardando a primeira partida" if not data else "Aguardando arena",fill=MUTED)
+        if w<30 or h<30:
             return
-        horizontal=len(active)==2 and w>=h*1.15
-        for j,(i,arena) in enumerate(active):
-            bw=w/len(active) if horizontal else w
-            bh=h if horizontal else h/len(active)
-            x0=j*bw if horizontal else 0
-            y0=0 if horizontal else j*bh
-            board=arena["board"]
-            n=board["size"]
-            cell=max(1,min((bw-24)/n,(bh-64)/n))
-            ox=x0+(bw-cell*n)/2
-            oy=y0+36+max(0,(bh-64-cell*n)/2)
-            group=arena["group"]
-            title=f"Arena {i+1}  •  {' × '.join(group)}"
-            canvas.create_text(x0+bw/2,y0+16,text=title,fill=TEXT,font=("TkDefaultFont",10,"bold"),width=max(1,bw-12))
-            canvas.create_rectangle(ox,oy,ox+n*cell,oy+n*cell,fill=GRID,outline="")
-            for k in range(1,n):
-                canvas.create_line(ox+k*cell,oy,ox+k*cell,oy+n*cell,fill=PANEL)
-                canvas.create_line(ox,oy+k*cell,ox+n*cell,oy+k*cell,fill=PANEL)
-            for x,y in board["food"]:
-                a,b=ox+x*cell,oy+y*cell
-                canvas.create_oval(a+cell*.24,b+cell*.24,a+cell*.76,b+cell*.76,fill="#ff777e",outline="")
-            for seat,snake in enumerate(board["snakes"]):
-                if not snake["alive"]:
-                    continue
-                name=group[seat] if seat<len(group) else ""
-                color=COLORS[ord(name)-65] if len(name)==1 and name in "ABCDEFGH" else COLORS[seat]
-                for k,(x,y) in enumerate(snake["body"]):
-                    if 0<=x<n and 0<=y<n:
-                        a,b=ox+x*cell,oy+y*cell
-                        pad=max(.2,cell*.08)
-                        canvas.create_rectangle(a+pad,b+pad,a+cell-pad,b+cell-pad,fill=color,outline=TEXT if k==0 else "")
-            canvas.create_text(x0+bw/2,y0+bh-13,text=f"Turno {board['turn']}  •  Ocupação {arena['occupancy']:.1%}",fill=MUTED)
+        names=self.display_names
+        cols=2 if len(names)==4 else 4
+        rows=(len(names)+cols-1)//cols
+        bw,bh=w/cols,h/rows
+        data=self.population_data or {}
+        agents={a["name"]:a for a in data.get("agents",[])}
+        for j,name in enumerate(names):
+            x0,y0=(j%cols)*bw,(j//cols)*bh
+            color=COLORS[ord(name)-65]
+            canvas.create_rectangle(x0+3,y0+3,x0+bw-3,y0+bh-3,fill=BG,outline=GRID)
+            canvas.create_text(x0+10,y0+13,anchor="w",text=f"Rede {name}",fill=color,font=("TkDefaultFont",10,"bold"))
+            state=self.playback(name)
+            clip=state["clip"]
+            events=self.highlight_data.get(name,{}).get("events",{})
+            counts=self.highlight_data.get(name,{}).get("counts",{})
+            agent=agents.get(name,{})
+            phase=data.get("phase")
+            label=STATUS_NAMES.get(agent.get("status","pending"),"Aguardando")
+            if phase=="self_play":
+                label="Self-Play"
+            elif phase=="verification":
+                label="Verificação"
+            elif phase=="validation":
+                label="Validação" if data.get("active_agent")==name else "Aguardando"
+            elif phase=="completed":
+                label="Concluído"
+            elif phase=="stopped":
+                label="Interrompido"
+            canvas.create_text(x0+bw-8,y0+13,anchor="e",text=label,fill=MUTED,font=("TkDefaultFont",8))
+            if clip:
+                kind=clip["kind"]
+                reward=clip["reward"]
+                caption=f"{EVENT_NAMES[kind]}  {reward:+g}" if reward else "Empate integral"
+                caption=caption.replace(".",",")
+                event_color=EVENT_COLORS[kind]
+                current=state["index"]
+                board=clip["frames"][current]
+                group=clip["group"]
+                event_frame=current==clip["event_index"]
+                canvas.create_text(x0+bw/2,y0+32,text=caption,fill=event_color,font=("TkDefaultFont",10,"bold"))
+                n=board["size"]
+                cell=max(.5,min((bw-18)/n,(bh-88)/n))
+                ox=x0+(bw-cell*n)/2
+                oy=y0+44+max(0,(bh-88-cell*n)/2)
+                canvas.create_rectangle(ox,oy,ox+n*cell,oy+n*cell,fill=GRID,outline=event_color if event_frame else PANEL,width=2 if event_frame else 1)
+                for k in range(1,n):
+                    canvas.create_line(ox+k*cell,oy,ox+k*cell,oy+n*cell,fill=PANEL)
+                    canvas.create_line(ox,oy+k*cell,ox+n*cell,oy+k*cell,fill=PANEL)
+                for x,y in board["food"]:
+                    a,b=ox+x*cell,oy+y*cell
+                    canvas.create_oval(a+cell*.24,b+cell*.24,a+cell*.76,b+cell*.76,fill="#ff777e",outline="")
+                for seat,snake in enumerate(board["snakes"]):
+                    fatal=seat==clip["seat"] and kind=="death" and event_frame
+                    if not snake["alive"] and not fatal:
+                        continue
+                    other=group[seat] if seat<len(group) else ""
+                    shade=COLORS[ord(other)-65] if len(other)==1 and other in "ABCDEFGH" else MUTED
+                    if fatal:
+                        shade=EVENT_COLORS["death"]
+                    for k,(x,y) in enumerate(snake["body"]):
+                        if 0<=x<n and 0<=y<n:
+                            a,b=ox+x*cell,oy+y*cell
+                            pad=cell*.08
+                            canvas.create_rectangle(a+pad,b+pad,a+cell-pad,b+cell-pad,fill=shade,
+                                outline=TEXT if k==0 and seat==clip["seat"] else "")
+                event_phase={"qualification":"Qualificação","self_play":"Self-Play","verification":"Verificação","validation":"Validação"}.get(clip["phase"],clip["phase"])
+                canvas.create_text(x0+bw/2,y0+bh-36,text=f"{event_phase} · turno {board['turn']}",fill=MUTED,font=("TkDefaultFont",8))
+            else:
+                canvas.create_text(x0+bw/2,y0+bh/2,text="Aguardando\neventos reais",fill=MUTED,justify="center")
+            labels={"death":"M","win":"V","full_board_draw":"I","fruit":"F"}
+            for k,kind in enumerate(EVENT_ORDER):
+                left=x0+7+k*(bw-14)/4
+                right=x0+7+(k+1)*(bw-14)/4-2
+                tags=(f"event:{name}:{kind}",) if kind in events else ()
+                canvas.create_rectangle(left,y0+bh-25,right,y0+bh-7,fill=PANEL,outline="",tags=tags)
+                canvas.create_text((left+right)/2,y0+bh-16,text=f"{labels[kind]} {counts.get(kind,0)}",
+                    fill=EVENT_COLORS[kind] if kind in events else MUTED,font=("TkDefaultFont",8),tags=tags)
 
     def draw_chart(self):
         c=self.chart

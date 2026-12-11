@@ -30,13 +30,14 @@ def write_json(path, data):
 
 class Telemetry(BaseCallback):
     """Record real training games, rolling metrics and a safe stop request."""
-    def __init__(self, directory, target_steps, interval=0.25, goal=None, opponent_names=()):
+    def __init__(self, directory, target_steps, interval=0.25, goal=None, opponent_names=(), record_replay=True):
         super().__init__()
         self.directory = Path(directory)
         self.target_steps = target_steps
         self.goal = goal
         self.opponent_names = list(opponent_names)
         self.interval = interval
+        self.record_replay = record_replay
         self.recent = deque(maxlen=100)
         self.episodes = self.wins = self.deaths = self.draws = 0
         self.last_publish = self.last_replay = self.last_history = float("-inf")
@@ -49,7 +50,7 @@ class Telemetry(BaseCallback):
         self.initial_steps = self.num_timesteps
         self.completed_steps = self.initial_steps
         self.board = snapshot(self.training_env.get_attr("game", indices=0)[0])
-        self.frames = [self.board]
+        self.frames = [self.board] if self.record_replay else []
         self.publish(force=True)
 
     def _on_rollout_start(self):
@@ -70,16 +71,17 @@ class Telemetry(BaseCallback):
                 self.recent.append((won, died, draw, info["episode"]["r"], info["episode"]["l"]))
         current = snapshot(self.training_env.get_attr("game", indices=0)[0])
         terminal = infos[0].get("terminal_board")
-        if terminal is not None:
-            self.frames.append(terminal)
-            now = monotonic()
-            if now - self.last_replay >= 1:
-                write_json(self.directory / "replay.json",
-                           {"step": self.num_timesteps, "frames": self.frames})
-                self.last_replay = now
-            self.frames = [current]
-        else:
-            self.frames.append(current)
+        if self.record_replay:
+            if terminal is not None:
+                self.frames.append(terminal)
+                now = monotonic()
+                if now - self.last_replay >= 1:
+                    write_json(self.directory / "replay.json",
+                               {"step": self.num_timesteps, "frames": self.frames})
+                    self.last_replay = now
+                self.frames = [current]
+            else:
+                self.frames.append(current)
         self.board = current
         self.publish()
         return True

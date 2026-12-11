@@ -268,7 +268,7 @@ def run_population(args,services,environments):
 
 class PopulationTelemetry(Telemetry):
     def __init__(self,directory,goal,state,agent,publish,stop,names,highlights):
-        super().__init__(directory,None,goal=goal,opponent_names=names)
+        super().__init__(directory,None,goal=goal,opponent_names=names,record_replay=False)
         self.state,self.agent,self.publish_population,self.stop=state,agent,publish,stop
         self.highlights=highlights
         self.recorder=None
