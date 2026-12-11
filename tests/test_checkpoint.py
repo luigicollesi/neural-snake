@@ -76,3 +76,14 @@ def test_checkpoint_contains_completed_update(tmp_path):
     assert checkpoint.num_timesteps == 8
     assert checkpoint._n_updates == 1
     assert PPO.load(tmp_path / "ppo_16_steps.zip", device="cpu")._n_updates == 2
+
+
+def test_periodic_retention_keeps_three_recent_checkpoints(tmp_path):
+    torch.set_num_threads(1)
+    env=SnakeEnv()
+    model=PPO("MlpPolicy",env,device="cpu",seed=7,n_steps=8,batch_size=8,n_epochs=1)
+    try:
+        model.learn(40,callback=UpdatedCheckpoint(tmp_path,interval=8,retain=3))
+        assert {p.name for p in tmp_path.glob("*.zip")}=={"ppo_24_steps.zip","ppo_32_steps.zip","ppo_40_steps.zip"}
+    finally:
+        model.get_env().close()

@@ -3,8 +3,10 @@ import csv
 from itertools import combinations
 import math
 import random
+from statistics import median
 
 import numpy as np
+import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 
@@ -13,7 +15,6 @@ from .compare import paired_bound, benchmark
 from .env import SnakeEnv
 from .network import parameters
 from .resize import dimensions, resize
-from .rotation import Rotation
 from .self_play import play_match
 from .tournament import schedule
 
@@ -57,11 +58,28 @@ class StopCandidate(BaseCallback):
         return not self.stop.exists()
 
 
+class PeerRotation:
+    """Visit every opponent combination before repeating a lineup."""
+    def __init__(self,count,slots,seed):
+        self.groups=list(combinations(range(count),slots))
+        self.rng=random.Random(seed)
+        self.rng.shuffle(self.groups)
+        self.cursor=0
+
+    def next(self):
+        group=self.groups[self.cursor]
+        self.cursor+=1
+        if self.cursor==len(self.groups):
+            self.cursor=0
+            self.rng.shuffle(self.groups)
+        return tuple(self.rng.sample(group,len(group)))
+
+
 def fine_tune(candidate, peers, index, players, seed, stop):
     # Only the candidate learns; already-pruned peers automatically participate.
     pool=[lambda obs,m=m: m.predict(obs,deterministic=True)[0]
           for j,m in enumerate(peers) if j!=index]
-    env=SnakeEnv(players=players,opponent_pool=pool,rotation=Rotation(len(pool),players-1))
+    env=SnakeEnv(players=players,opponent_pool=pool,rotation=PeerRotation(len(pool),players-1,seed))
     previous=candidate.get_env()
     if previous is not None:
         previous.close()
@@ -79,9 +97,22 @@ def groups_for(count,index,players):
         [j for j in range(count) if j!=index],players-1)]
 
 
+@torch.inference_mode()
 def integral(models,group,seed,observer=None):
     result,_=play_match(models,group,seed,learn=False,on_frame=observer)
     return int(result["full_board_draw"])
+
+
+def faster(reference,candidate):
+    """Alternate order to reduce warm-up/thermal bias; compare median ratios."""
+    ratios=[]
+    for i in range(3):
+        if i%2:
+            after,before=benchmark(candidate),benchmark(reference)
+        else:
+            before,after=benchmark(reference),benchmark(candidate)
+        ratios.append(after['p50_ms']/max(before['p50_ms'],1e-12))
+    return median(ratios)<1
 
 
 def screen(models, candidate, index, groups, rng, stop):
@@ -164,6 +195,9 @@ def prune_population(models,state,output,publish,stop,seed,observer_factory=None
             for i,agent in enumerate(state["agents"]):
                 if agent.get("prune_reductions",0):
                     restore_member(models,state,output,i)
+                    # A save failure during the final commit must not leave
+                    # an accepted subset exported as the final population.
+                    atomic_save(models[i],output/f"model_{agent['name']}.zip")
             if state.get("pruning"):
                 state["pruning"]["stage"]="interrupted" if stop.exists() else "rejected"
                 publish()
@@ -212,6 +246,10 @@ def _prune_population(models,state,output,publish,stop,seed,observer_factory=Non
                     if stop.exists():
                         return False
                     report=dict(accepted=False,reason="screen",tested=0)
+                    old,new=parameters(models[i]),parameters(candidate)
+                    if passed and (new>=old or not faster(models[i],candidate)):
+                        passed=False
+                        report["reason"]="latency"
                     if passed:
                         progress.update(stage="audit",tested=0,games=AUDIT_GAMES)
                         publish()
@@ -221,12 +259,6 @@ def _prune_population(models,state,output,publish,stop,seed,observer_factory=Non
                         report=audit(models,original,candidate,i,groups,rng,stop,on_progress)
                         if report is None:
                             return False
-                    old,new=parameters(models[i]),parameters(candidate)
-                    # Preserve real parameter and inference-cost improvements.
-                    if report["accepted"]:
-                        before,after=benchmark(models[i]),benchmark(candidate)
-                        report["faster"]=after["p50_ms"]<before["p50_ms"]
-                        report["accepted"]=new<old and report["faster"]
                     with (output/name/"pruning.csv").open("a",newline="",encoding="utf-8") as stream:
                         writer=csv.writer(stream)
                         if stream.tell()==0:

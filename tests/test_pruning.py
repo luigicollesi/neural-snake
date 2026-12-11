@@ -22,11 +22,17 @@ def test_paired_audit_rejects_any_integral_loss(tmp_path,monkeypatch):
     result=pruning.audit(peers,original,candidate,0,[(0,1)],random.Random(1),
                          tmp_path/"stop",lambda *a:None)
     assert not result["accepted"] and result["tested"]==1
-    monkeypatch.setattr(pruning,"integral",lambda *args:1)
+    calls=[]
+    def success(models,*args):
+        calls.append(models[0])
+        return 1
+    monkeypatch.setattr(pruning,"integral",success)
     result=pruning.audit(peers,original,candidate,0,[(0,1)],random.Random(1),
                          tmp_path/"stop",lambda *a:None)
     assert result["accepted"] and result["tested"]==800
     assert result["lower_bound"]>=-.005
+    assert result["reference_checks"]==0
+    assert calls==[candidate]*800
 
 
 @pytest.mark.parametrize("rollback",[False,True])
@@ -75,3 +81,41 @@ def test_fine_tune_changes_only_candidate(tmp_path,monkeypatch):
         for m in models:
             pruning.detach(m)
         pruning.detach(candidate)
+
+
+def test_peer_rotation_covers_all_royale_lineups():
+    rotation=pruning.PeerRotation(7,3,42)
+    groups=[tuple(sorted(rotation.next())) for _ in range(35)]
+    assert len(set(groups))==35
+    assert len(set(tuple(sorted(rotation.next())) for _ in range(35)))==35
+
+
+def test_loss_audit_only_runs_reference_on_failures(tmp_path):
+    import random
+    calls=[]
+    def trial(group,seed):
+        return 0 if len(calls)==0 else 1
+    def reference(group,seed):
+        calls.append((group,seed))
+        return 0
+    result=pruning.loss_audit(trial,reference,[(0,1)],random.Random(42),
+                              tmp_path/"stop",lambda *a:None)
+    assert result["accepted"]
+    assert result["reference_checks"]==1
+    assert result["candidate_integral_rate"]==799/800
+
+
+def test_interrupted_pruning_restores_uncommitted_members(tmp_path,monkeypatch):
+    models=[SimpleNamespace(width=1,num_timesteps=5)]
+    state=dict(agents=[dict(name="A",prune_reductions=1)],pruning={})
+    stop=tmp_path/"stop"
+    stop.touch()
+    monkeypatch.setattr(pruning,"_prune_population",lambda *a:False)
+    def restore(models,state,output,i):
+        models[i].width=2
+        state["agents"][i]["prune_reductions"]=0
+    monkeypatch.setattr(pruning,"restore_member",restore)
+    monkeypatch.setattr(pruning,"atomic_save",lambda m,p:p.write_text(str(m.width)))
+    assert not pruning.prune_population(models,state,tmp_path,lambda:None,stop,42)
+    assert models[0].width==2
+    assert (tmp_path/"model_A.zip").read_text()=="2"
