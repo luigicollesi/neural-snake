@@ -12,11 +12,11 @@ from neural_snake.rotation import validate_pools
 def test_catalogue_persistence(tmp_path):
     path = tmp_path/"catalogue.json"
     rows = load_catalogue(path)
-    assert len(rows) == 9 and not catalogue_refs(rows,"training")
+    assert len(rows) == 9 and len(catalogue_refs(rows,"training")) == 6
     rows[0]["url"] = "http://localhost:9000"
     save_catalogue(rows,path)
     assert load_catalogue(path) == rows
-    assert len(catalogue_refs(rows,"training")) == 1
+    assert len(catalogue_refs(rows,"training")) == 6
 
 
 def test_pool_rejects_same_endpoint_and_remote():

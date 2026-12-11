@@ -62,7 +62,7 @@ class Dashboard:
             self.catalogue = load_catalogue()
         except (OSError, ValueError) as exc:
             messagebox.showerror('Opponent catalogue', str(exc))
-            self.catalogue = [dict(slug=s, name=n, strategy=t, role=r, url='') for s,n,t,r in CATALOGUE]
+            self.catalogue = [dict(slug=s, name=n, strategy=t, role=r, url='auto') for s,n,t,r in CATALOGUE]
         self.replay = None
         self.frame_index = 0
         self.data = None
@@ -163,7 +163,7 @@ class Dashboard:
         from .opponents import catalogue_refs
         n = len(catalogue_refs(self.catalogue, "training")) + len(self.opponents)
         v = len(catalogue_refs(self.catalogue, "validation")) + len(self.validation)
-        self.library_status.set(f"Selected: {n} training / {v} validation (configured endpoints and imported checkpoints)")
+        self.library_status.set(f"Selected: {n} training / {v} validation (automatic services, configured endpoints and imported checkpoints)")
 
     def edit_catalogue(self):
         from .opponents import save_catalogue
@@ -171,8 +171,8 @@ class Dashboard:
         window.title("Opponent library — local Battlesnake services")
         window.transient(self.root)
         window.grab_set()
-        ttk.Label(window, text="Start bots with Snake Zoo, then enter their local URLs. Blank URLs are inactive.").grid(row=0,column=0,columnspan=4,padx=10,pady=10,sticky="w")
-        for col, name in enumerate(("Opponent", "Strategy", "Pool", "Local URL")):
+        ttk.Label(window, text="Use auto to start a downloaded bot automatically; enter a URL for an existing service. Blank = inactive.").grid(row=0,column=0,columnspan=4,padx=10,pady=10,sticky="w")
+        for col, name in enumerate(("Opponent", "Strategy", "Pool", "Auto / Local URL")):
             ttk.Label(window, text=name).grid(row=1,column=col,sticky="w",padx=6)
         entries = []
         for i,row in enumerate(self.catalogue,2):
@@ -306,7 +306,7 @@ class Dashboard:
             self.frame_index = 0
             self.progress["value"] = 0
             self.metrics.set("Waiting for first training sample")
-            self.status.set("Starting trainer…")
+            self.status.set("Preparing opponents — first build may take time; see train.log")
             self.log.set(f"Temporary run: {output.resolve()} — export before closing.")
             self.start_button.configure(state="disabled")
             self.stop_button.configure(state="normal")
@@ -389,6 +389,8 @@ class Dashboard:
                     if self.data and self.data.get("status") == "validation_interrupted":
                         self.status.set("Validation interrupted — model saved")
                     self.resume.set(str(self.directory / "model.zip"))
+                elif code == 0 and (self.directory/"stop.request").exists():
+                    self.status.set("Opponent preparation stopped")
                 else:
                     self.status.set(f"Training failed (exit {code}) — see train.log; checkpoints may be recoverable")
                 self.export_button.configure(state="normal" if self.has_checkpoint() else "disabled")

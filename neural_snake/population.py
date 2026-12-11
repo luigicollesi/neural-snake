@@ -12,6 +12,7 @@ from .env import SnakeEnv
 from .match_train import train_matches, validate
 from .network import create_model
 from .opponents import load_opponents, opponent_name
+from .opponent_manager import OpponentManager, StartupCancelled
 from .rotation import Rotation, MatchGoal, validate_pools
 from .self_play import play_match, update_round
 from .telemetry import Telemetry, snapshot, write_json
@@ -23,6 +24,20 @@ def agent_name(i):
 
 
 def run(args):
+    with OpponentManager(args.output,args.players) as services:
+        try:
+            return run_population(args,services)
+        except StartupCancelled:
+            print("Opponent startup cancelled",flush=True)
+            state_path=args.output/"population.json"
+            if state_path.exists():
+                import json
+                state=json.loads(state_path.read_text(encoding="utf-8"))
+                state.update(phase="stopped",reason="manual_stop",active_agent=None)
+                write_json(state_path,state)
+
+
+def run_population(args,services):
     output = args.output
     output.mkdir(parents=True, exist_ok=True)
     if (output/"population.json").exists() or any(output.glob("model_*.zip")):
@@ -30,11 +45,7 @@ def run(args):
     count = args.players*2
     validate_pools(args.opponent,args.validation,args.players-1)
     torch.set_num_threads(2)
-    training = load_opponents(args.opponent)
-    heldout = load_opponents(args.validation)
-    for opponent in training+heldout:
-        if hasattr(opponent,"check"):
-            opponent.check()
+    training = load_opponents(services.resolve(args.opponent))
     stop = output/"stop.request"
     started = monotonic()
     models = []
@@ -95,6 +106,7 @@ def run(args):
         finish("qualification_incomplete")
         return
 
+    services.close()
     state["active_agent"] = None
     state["phase"] = "self_play"
     history = output/"self_play.csv"
@@ -181,6 +193,8 @@ def run(args):
         if not verified:
             continue
         state["phase"]="validation"
+        publish()
+        heldout=load_opponents(services.resolve(args.validation))
         reports={}
         for i,model in enumerate(models):
             if stop.exists():

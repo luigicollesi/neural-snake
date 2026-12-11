@@ -16,6 +16,7 @@ def test_population_stage_gates(tmp_path,monkeypatch,scenario):
         num_timesteps=0
         def get_env(self):
             return SimpleNamespace(close=lambda:None)
+    monkeypatch.setattr(population.OpponentManager,"resolve",lambda self,refs:refs)
     monkeypatch.setattr(population,"validate_pools",lambda *a:None)
     monkeypatch.setattr(population,"load_opponents",lambda refs:[object() for _ in refs])
     monkeypatch.setattr(population,"make_vec_env",lambda *a,**k:None)
