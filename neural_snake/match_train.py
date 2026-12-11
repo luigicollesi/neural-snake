@@ -12,7 +12,8 @@ from stable_baselines3.common.env_util import make_vec_env
 
 from .checkpoint import UpdatedCheckpoint, atomic_save, prepare_output
 from .env import SnakeEnv
-from .network import create_model, frozen_pool
+from .network import create_model
+from .opponents import load_opponents, opponent_name
 from .evaluate import play_episode
 from .rotation import Rotation, MatchGoal, validate_pools, validation_lineups
 from .telemetry import Telemetry, StopAtBoundary, write_json
@@ -119,8 +120,8 @@ def main():
     p.add_argument("--channels", type=int, nargs="+", default=[16,16])
     p.add_argument("--features", type=int, default=32)
     p.add_argument("--resume", type=Path)
-    p.add_argument("--opponent", type=Path, action="append", default=[])
-    p.add_argument("--validation", type=Path, action="append", default=[])
+    p.add_argument("--opponent", action="append", default=[])
+    p.add_argument("--validation", action="append", default=[])
     p.add_argument("--validation-rounds", type=int, default=20)
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
@@ -129,14 +130,18 @@ def main():
     validate_pools(args.opponent, args.validation, args.players-1)
     prepare_output(args.output)
     torch.set_num_threads(2)
-    pool = frozen_pool(args.opponent)
+    pool = load_opponents(args.opponent)
+    heldout = load_opponents(args.validation)
+    for opponent in [*pool, *heldout]:
+        if hasattr(opponent, 'check'):
+            opponent.check()
     rotation = Rotation(len(pool), args.players-1)
     goal = MatchGoal(len(pool), args.matches or None)
     env = make_vec_env(lambda: SnakeEnv(players=args.players, opponent_pool=pool,
                                        rotation=rotation, track_board=True),
                        n_envs=1, seed=args.seed)
     model = create_model(env, args.channels, args.features, args.seed, args.resume)
-    monitor = Telemetry(args.output, None, goal=goal, opponent_names=[f"{p.parent.name}/{p.name}" for p in args.opponent])
+    monitor = Telemetry(args.output, None, goal=goal, opponent_names=[opponent_name(p) for p in args.opponent])
     reason = train_matches(model, monitor, goal, args.output)
     atomic_save(model, args.output/"model.zip")
     manifest = dict(steps=model.num_timesteps, matches=goal.matches, match_limit=goal.limit,
@@ -148,7 +153,7 @@ def main():
     write_json(args.output/"manifest.json", manifest)
     if reason != "manual_stop":
         monitor.publish(status="validating", force=True)
-        report = validate(model, frozen_pool(args.validation), args.validation,
+        report = validate(model, heldout, args.validation,
                           args.players, args.validation_rounds, args.seed+2**31, args.output)
         monitor.publish(status="completed" if report["complete"] else "validation_interrupted", force=True)
     else:

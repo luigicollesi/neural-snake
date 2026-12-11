@@ -1,4 +1,6 @@
 """Gymnasium interface: player zero learns; other players use a supplied policy."""
+from uuid import uuid4
+
 import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
@@ -42,9 +44,13 @@ class SnakeEnv(gym.Env):
         self.action_space = spaces.Discrete(4)
         self.observation_space = spaces.Box(0, 1, (13, size, size), dtype=np.float32)
         self.game = None
+        self.game_id = None
+        self.started_opponents = {}
 
     def reset(self, *, seed=None, options=None):
+        self.close()
         super().reset(seed=seed)
+        self.game_id = str(uuid4())
         self.game = Game(size=self.size, max_turns=self.max_turns,
                          seed=int(self.np_random.integers(2**32)), players=self.players)
         if self.rotation is not None or self.fixed_lineup is not None:
@@ -60,7 +66,13 @@ class SnakeEnv(gym.Env):
         for i in range(1, 4):
             opponent = self.episode_opponents[i-1]
             if opponent is not None and self.game.snakes[i].alive:
-                actions.append(int(opponent(observe(self.game, i))))
+                if hasattr(opponent, 'move_game'):
+                    if i not in self.started_opponents:
+                        opponent.start_game(self.game, i, self.game_id)
+                        self.started_opponents[i] = opponent
+                    actions.append(int(opponent.move_game(self.game, i, self.game_id)))
+                else:
+                    actions.append(int(opponent(observe(self.game, i))))
             else:
                 actions.append(int(self.np_random.integers(4)))
         reward = self.game.step(actions)[0]
@@ -73,4 +85,11 @@ class SnakeEnv(gym.Env):
         if self.track_board and (terminated or truncated):
             from .telemetry import snapshot
             info["terminal_board"] = snapshot(self.game)
+        for i in list(self.started_opponents):
+            if terminated or truncated or not self.game.snakes[i].alive:
+                self.started_opponents.pop(i).end_game(self.game, i, self.game_id)
         return observe(self.game, 0), reward, terminated, truncated, info
+
+    def close(self):
+        for i in list(self.started_opponents):
+            self.started_opponents.pop(i).end_game(self.game, i, self.game_id)

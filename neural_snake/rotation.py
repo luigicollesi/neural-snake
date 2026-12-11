@@ -44,13 +44,19 @@ class MatchGoal:
 def validate_pools(training, validation, slots):
     if len(training) < 2*slots or len(validation) < slots:
         raise ValueError(f"Select at least {2*slots} training and {slots} validation checkpoints")
+    from .opponents import parse_external
     seen = set()
     for path in [*training, *validation]:
-        with Path(path).open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if digest in seen:
-            raise ValueError(f"Duplicate checkpoint or overlapping pools: {path}")
-        seen.add(digest)
+        external = parse_external(path)
+        if external:
+            slug, url = external
+            keys = {("slug",slug), ("url",url)}
+        else:
+            with Path(path).open("rb") as stream:
+                keys = {("checkpoint",hashlib.file_digest(stream, "sha256").hexdigest())}
+        if seen & keys:
+            raise ValueError(f"Duplicate opponent or overlapping pools: {path}")
+        seen.update(keys)
 
 
 def validation_lineups(count, slots, rounds):
