@@ -1,6 +1,7 @@
 """Lightweight population-first desktop interface; training runs out of process."""
 import csv
 import json
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -17,8 +18,12 @@ TEXT = "#e8f0f7"
 MUTED = "#9baec0"
 ACCENT = "#52d8a0"
 COLORS = ("#52d8a0","#60a5fa","#f5c76b","#c4a0ff","#f28db1","#5ed6e4","#f59f72","#a9c86f")
-PHASES = ("qualification","self_play","verification","validation","completed")
-PHASE_NAMES = ("Qualificação","Self-Play","Verificação","Validação","Concluído")
+PHASES = ("preparation","initialization","qualification","self_play","verification","validation","completed")
+PHASE_NAMES = ("Adversários","Redes","Qualificação","Self-Play","Verificação","Validação","Concluído")
+SETUP_NAMES = {"source":"Localizando código-fonte","build":"Preparando compilação / cache","launch":"Iniciando serviço","api":"Verificando API","preflight":"Testando partida","load":"Carregando checkpoint","ready":"Pronto"}
+LOG_LIMIT = 32768
+LOG_LINES = 240
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 EVENT_NAMES = {"death":"Morte","win":"Vitória","fruit":"Fruta","full_board_draw":"Integral"}
 EVENT_COLORS = {"death":"#ff777e","win":ACCENT,"fruit":"#f5c76b","full_board_draw":"#5ed6e4"}
 EVENT_ORDER = ("death","win","full_board_draw","fruit")
@@ -73,23 +78,77 @@ def recent_occupancy(path, limit=600):
     return points
 
 
+def read_log_chunk(path,offset,limit=LOG_LIMIT):
+    """Read only new bytes, skip excessive backlog rather than freeze Tk."""
+    with path.open("rb") as stream:
+        stream.seek(0,2)
+        end=stream.tell()
+        if offset>end:
+            offset=0
+        start=max(offset,end-limit)
+        stream.seek(start)
+        raw=stream.read(limit)
+        position=stream.tell()
+    text=ANSI.sub("",raw.decode("utf-8",errors="replace")).replace("\r\n","\n").replace("\r","\n")
+    if start>offset:
+        text="[... logs anteriores omitidos no painel ...]\n"+text
+    return position,text
+
+
 def phase_progress(data, reports):
-    """Local phase progress; never claim a percentage of total convergence."""
+    """Actual phase milestones, not a prediction of remaining training time."""
     phase=data["phase"]
     agents=data["agents"]
     qualified=sum(a["status"]=="qualified" for a in agents)
+    if phase in ("preparation","validation_setup"):
+        setup=data.get("setup") or {}
+        return setup.get("done",0),setup.get("total",0),"Etapas de preparação"
+    if phase=="initialization":
+        return data.get("initialized",0),len(agents),"Redes inicializadas e salvas"
     if phase=="qualification":
+        count=data.get("opponent_count",0)
+        if count:
+            covered=sum(count if a["status"]=="qualified" else min(count,a.get("covered",0)) for a in agents)
+            return covered,count*len(agents),"Cobertura da qualificação"
         return qualified,len(agents),"Modelos qualificados"
     if phase=="verification":
         v=data.get("verification") or {}
         return v.get("passed",0),v.get("total",0),"Empates integrais verificados"
     if phase=="validation":
+        progress=data.get("validation_progress") or {}
+        if progress:
+            return sum(r["done"] for r in progress.values()),sum(r["total"] for r in progress.values()),"Partidas de validação concluídas"
         return sum(bool(r.get("complete")) for r in reports.values()),len(agents),"Modelos validados"
     if phase=="self_play":
+        if "cycle_integrals" in data:
+            return data["cycle_integrals"],2*data["rounds"],"Empates integrais no ciclo atual"
         return data["round"],data["rounds"],"Rodada do ciclo atual"
     if phase=="completed":
         return len(agents),len(agents),"População concluída"
     return 0,0,"Treinamento interrompido"
+
+
+def member_progress(data,agent):
+    phase=data.get("phase")
+    if phase=="preparation":
+        return "Aguardando"
+    if phase=="initialization":
+        return "100% · pronta" if ord(agent["name"])-65<data.get("initialized",0) else "0% · aguardando"
+    if phase=="qualification":
+        count=data.get("opponent_count",0)
+        done=count if agent["status"]=="qualified" else agent.get("covered",0)
+        return f"{100*done/max(1,count):.0f}% · {done}/{count}"
+    if phase=="self_play":
+        done=agent.get("cycle_integrals",0)
+        return f"{100*done/max(1,data['rounds']):.0f}% · integral"
+    if phase in ("verification","validation_setup"):
+        return "Qualificada"
+    if phase=="validation":
+        report=data.get("validation_progress",{}).get(agent["name"],{})
+        return f"{100*report.get('done',0)/max(1,report.get('total',0)):.0f}% · avaliação"
+    if phase=="completed":
+        return "100% · concluída"
+    return "Interrompida" if phase=="stopped" else "Aguardando"
 
 
 def compact_count(value):
@@ -120,6 +179,7 @@ class Dashboard:
         self.opponents=()
         self.validation=()
         self.poll_id=None
+        self.log_offset=0
         self.highlight_data={}
         self.playbacks={}
         self.display_names=list("ABCD")
@@ -132,8 +192,8 @@ class Dashboard:
             messagebox.showerror("Biblioteca de adversários",str(exc))
             self.catalogue=[dict(slug=s,name=n,strategy=t,role=r,url="auto") for s,n,t,r in CATALOGUE]
         root.title("Neural Snake | Population Lab")
-        root.geometry("1260x820")
-        root.minsize(960,680)
+        root.geometry("1360x900")
+        root.minsize(1020,760)
         root.configure(bg=BG)
         style=ttk.Style(root)
         style.theme_use("clam")
@@ -185,8 +245,12 @@ class Dashboard:
         self.detail=tk.StringVar()
         ttk.Label(outer,textvariable=self.status,font=("TkDefaultFont",13,"bold")).pack(anchor="w")
         ttk.Label(outer,textvariable=self.detail,foreground=MUTED,wraplength=1120).pack(anchor="w",pady=(3,5))
-        self.progress=ttk.Progressbar(outer,maximum=100)
-        self.progress.pack(fill="x",pady=(0,10))
+        progress_row=ttk.Frame(outer)
+        progress_row.pack(fill="x",pady=(0,10))
+        self.progress=ttk.Progressbar(progress_row,maximum=100)
+        self.progress.pack(side="left",fill="x",expand=True)
+        self.percent=tk.StringVar(value="0%")
+        ttk.Label(progress_row,textvariable=self.percent,width=7,anchor="e",foreground=ACCENT,font=("TkDefaultFont",11,"bold")).pack(side="right",padx=(8,0))
 
         summary=ttk.Frame(outer)
         summary.pack(fill="x",pady=(0,10))
@@ -214,7 +278,7 @@ class Dashboard:
         right.grid(row=0,column=1,sticky="nsew")
         ttk.Label(right,text="POPULAÇÃO",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(0,5))
         self.table=ttk.Treeview(right,columns=("model","coverage","wins","draws","validation"),show="headings",height=4,selectmode="none")
-        for key,label,width in (("model","Rede",48),("coverage","Qualificação",110),("wins","Vitórias",70),("draws","Integrais",70),("validation","Validação",75)):
+        for key,label,width in (("model","Rede",48),("coverage","Progresso da fase",138),("wins","Vitórias",70),("draws","Integrais",70),("validation","Validação",75)):
             self.table.heading(key,text=label)
             self.table.column(key,width=width,minwidth=42,anchor="center",stretch=True)
         self.table.pack(fill="x")
@@ -223,6 +287,22 @@ class Dashboard:
         ttk.Label(right,text="OCUPAÇÃO  /  últimas partidas",foreground=MUTED,font=("TkDefaultFont",10,"bold")).pack(anchor="w",pady=(13,5))
         self.chart=tk.Canvas(right,bg=PANEL,highlightthickness=0,height=150)
         self.chart.pack(fill="both",expand=True)
+        console=ttk.Frame(outer)
+        console.pack(fill="x",pady=(8,0))
+        console_header=ttk.Frame(console)
+        console_header.pack(fill="x")
+        ttk.Label(console_header,text="CONSOLE  /  atividade da sessão",foreground=MUTED,font=("TkDefaultFont",9,"bold")).pack(side="left")
+        self.follow_log=tk.BooleanVar(value=True)
+        ttk.Checkbutton(console_header,text="Seguir logs",variable=self.follow_log).pack(side="right")
+        console_body=ttk.Frame(console)
+        console_body.pack(fill="x",pady=(4,0))
+        self.console=tk.Text(console_body,bg=PANEL,fg=MUTED,insertbackground=TEXT,wrap="none",height=5,font=("TkFixedFont",9),relief="flat",padx=8,pady=4,state="disabled")
+        scroll=ttk.Scrollbar(console_body,orient="vertical",command=self.console.yview)
+        self.console.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right",fill="y")
+        self.console.pack(side="left",fill="x",expand=True)
+        self.console.tag_configure("error",foreground="#ff777e")
+        self.console.tag_configure("milestone",foreground=ACCENT)
         self.log=tk.StringVar(value="Os modelos ficam temporários até a exportação.")
         ttk.Label(outer,textvariable=self.log,foreground=MUTED,wraplength=1150).pack(anchor="w",pady=(8,0))
         self.refresh_library()
@@ -374,7 +454,13 @@ class Dashboard:
         self.last_phase=None
         self.last_sizes=None
         self.progress["value"]=0
-        self.set_phase(None)
+        self.percent.set("0%")
+        self.log_offset=0
+        self.console.configure(state="normal")
+        self.console.delete("1.0","end")
+        self.console.configure(state="disabled")
+        self.follow_log.set(True)
+        self.set_phase("preparation")
         self.update_table([dict(name=chr(65+i),status="pending",covered=0,self_matches=0) for i in range(players*2)],len(training))
         self.metrics["qualified"].set(f"0 / {players*2}")
         for key in ("matches","cycle","elapsed"):
@@ -405,6 +491,28 @@ class Dashboard:
                 self.root.after_cancel(self.poll_id)
             self.workspace.cleanup()
             self.root.destroy()
+
+    def update_log(self):
+        path=self.directory/"train.log"
+        try:
+            self.log_offset,text=read_log_chunk(path,self.log_offset)
+        except OSError:
+            return
+        if not text:
+            return
+        self.console.configure(state="normal")
+        for line in text.splitlines(keepends=True):
+            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]")) else ""
+            self.console.insert("end",line,tag)
+        lines=int(self.console.index("end-1c").split(".")[0])
+        if lines>LOG_LINES:
+            self.console.delete("1.0",f"{lines-LOG_LINES+1}.0")
+        chars=self.console.count("1.0","end-1c","chars")
+        if chars and chars[0]>2*LOG_LIMIT:
+            self.console.delete("1.0",f"1.0+{chars[0]-2*LOG_LIMIT}c")
+        self.console.configure(state="disabled")
+        if self.follow_log.get():
+            self.console.see("end")
 
     def show_log(self):
         if not self.directory:
@@ -444,6 +552,7 @@ class Dashboard:
             changed=False
             highlights_changed=False
             if self.directory:
+                self.update_log()
                 if self.changed("population.json"):
                     data=read_json(self.directory/"population.json")
                     if data:
@@ -501,6 +610,8 @@ class Dashboard:
             self.poll_id=self.root.after(250,self.poll)
 
     def set_phase(self,phase):
+        if phase=="validation_setup":
+            phase="validation"
         if phase in PHASES:
             self.last_phase=phase
         current=PHASES.index(self.last_phase) if self.last_phase in PHASES else -1
@@ -514,12 +625,23 @@ class Dashboard:
         phase=data["phase"]
         self.set_phase(phase)
         progress,total,label=phase_progress(data,self.reports)
-        self.progress["value"]=100*progress/max(1,total)
+        if phase!="stopped":
+            value=100*progress/max(1,total)
+            self.progress["value"]=value
+            self.percent.set(f"{value:.0f}%")
         if self.process is not None and not (self.directory/"stop.request").exists():
-            self.status.set(PHASE_NAMES[PHASES.index(phase)] if phase in PHASES else "Interrompido")
-            self.detail.set(f"{label}: {progress}/{total}" if total else label)
+            self.status.set("Preparando validação" if phase=="validation_setup" else PHASE_NAMES[PHASES.index(phase)] if phase in PHASES else "Interrompido")
+            detail=f"{label}: {progress}/{total}" if total else label
+            if phase in ("preparation","validation_setup"):
+                setup=data.get("setup") or {}
+                detail+=f"  •  {setup.get('ready',0)}/{setup.get('count',0)} adversários prontos"
+                if setup.get("current"):
+                    detail+=f"  •  {setup['current']} — {SETUP_NAMES.get(setup.get('stage'),'Preparando')}"
+            if phase=="self_play":
+                detail+=f"  •  Rodadas concluídas: {data.get('completed_rounds',0)}/{data['rounds']}"
             if data.get("active_agent"):
-                self.detail.set(self.detail.get()+f"  •  Rede {data['active_agent']}")
+                detail+=f"  •  Rede {data['active_agent']}"
+            self.detail.set(detail)
         qualified=sum(a["status"]=="qualified" for a in agents)
         matches=sum(a["matches"] for a in agents)+sum(a["self_matches"] for a in agents)//data["players"]
         self.metrics["qualified"].set(f"{qualified} / {len(agents)}")
@@ -539,7 +661,7 @@ class Dashboard:
             n=a.get("self_matches",0)
             report=self.reports.get(a["name"],{})
             validation=report.get("win_rate")
-            coverage=("✓  "+f"{a['covered']}/{total}" if a["status"]=="qualified" else f"{a['covered']}/{total}") if total else STATUS_NAMES.get(a["status"],a["status"])
+            coverage=member_progress(self.population_data or {},a)
             vals=(a["name"],coverage,f"{a.get('wins',0)/n:.1%}" if n else "—",
                   f"{a.get('full_draws',0)/n:.1%}" if n else "—",
                   f"{validation:.1%}" if validation is not None else "—")
@@ -613,7 +735,9 @@ class Dashboard:
             agent=agents.get(name,{})
             phase=data.get("phase")
             label=STATUS_NAMES.get(agent.get("status","pending"),"Aguardando")
-            if phase=="self_play":
+            if phase=="initialization":
+                label="Pronta" if j<data.get("initialized",0) else "Aguardando"
+            elif phase=="self_play":
                 label="Self-Play"
             elif phase=="verification":
                 label="Verificação"

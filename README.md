@@ -90,3 +90,7 @@ Repeat --opponent in the local training CLI to sample frozen historical checkpoi
 - [Gymnasium](https://gymnasium.farama.org/)
 - [Net2Net](https://arxiv.org/abs/1511.05641)
 - [PyTorch pruning](https://docs.pytorch.org/tutorials/intermediate/pruning_tutorial.html)
+
+### Desktop progress and logs
+
+The integrated console follows `train.log` incrementally, with bounded reads and a bounded display buffer. Setup progress counts actual completed milestones (source, build/cache, service launch, metadata and match preflight for automatic bots; one check/load milestone for manual endpoints or imported policies). Each model is counted as initialized only after its checkpoint is saved. Qualification shows current consecutive-win opponent coverage, which can decrease after a loss; self-play shows full-board draws achieved within the current cycle, with completed rounds separately displayed. Frozen verification and held-out validation show their actual completed objectives. Percentages describe the current phase, not a time estimate or a guarantee of convergence. Validation opponents are still prepared only when needed.
