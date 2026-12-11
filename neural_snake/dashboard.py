@@ -53,6 +53,12 @@ class Dashboard:
         self.exported = False
         self.opponents = ()
         self.validation = ()
+        from .opponents import load_catalogue, CATALOGUE
+        try:
+            self.catalogue = load_catalogue()
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('Opponent catalogue', str(exc))
+            self.catalogue = [dict(slug=s, name=n, strategy=t, role=r, url='') for s,n,t,r in CATALOGUE]
         self.replay = None
         self.frame_index = 0
         self.data = None
@@ -95,12 +101,16 @@ class Dashboard:
         ttk.Label(paths, text="Resume model").pack(side="left")
         ttk.Entry(paths, textvariable=self.resume).pack(side="left", fill="x", expand=True, padx=6)
         ttk.Button(paths, text="Browse", command=self.choose_resume).pack(side="left")
-        ttk.Button(paths, text="Training opponents", command=self.choose_opponents).pack(side="left", padx=5)
+        ttk.Button(paths, text="Import training ZIPs", command=self.choose_opponents).pack(side="left", padx=5)
         self.opponent_label = ttk.Label(paths, text="0 training")
         self.opponent_label.pack(side="left")
-        ttk.Button(paths, text="Validation opponents", command=self.choose_validation).pack(side="left", padx=5)
+        ttk.Button(paths, text="Import validation ZIPs", command=self.choose_validation).pack(side="left", padx=5)
         self.validation_label = ttk.Label(paths, text="0 validation")
         self.validation_label.pack(side="left")
+        ttk.Button(outer, text="Opponent library…", command=self.edit_catalogue).pack(anchor="w", pady=4)
+        self.library_status = tk.StringVar()
+        ttk.Label(outer, textvariable=self.library_status, foreground=MUTED).pack(anchor="w")
+        self.refresh_library()
         self.detail = tk.StringVar(value="Select distinct training and validation checkpoints.")
         ttk.Label(outer, textvariable=self.detail, foreground=MUTED, wraplength=1100).pack(anchor="w")
         self.status = tk.StringVar(value="Ready — no training started")
@@ -143,6 +153,42 @@ class Dashboard:
         root.after(250, self.poll)
         root.after(100, self.render_board)
 
+    def refresh_library(self):
+        from .opponents import catalogue_refs
+        n = len(catalogue_refs(self.catalogue, "training")) + len(self.opponents)
+        v = len(catalogue_refs(self.catalogue, "validation")) + len(self.validation)
+        self.library_status.set(f"Selected: {n} training / {v} validation (configured endpoints and imported checkpoints)")
+
+    def edit_catalogue(self):
+        from .opponents import save_catalogue
+        window = tk.Toplevel(self.root)
+        window.title("Opponent library — local Battlesnake services")
+        window.transient(self.root)
+        window.grab_set()
+        ttk.Label(window, text="Start bots with Snake Zoo, then enter their local URLs. Blank URLs are inactive.").grid(row=0,column=0,columnspan=4,padx=10,pady=10,sticky="w")
+        for col, name in enumerate(("Opponent", "Strategy", "Pool", "Local URL")):
+            ttk.Label(window, text=name).grid(row=1,column=col,sticky="w",padx=6)
+        entries = []
+        for i,row in enumerate(self.catalogue,2):
+            role = tk.StringVar(value=row["role"])
+            url = tk.StringVar(value=row["url"])
+            ttk.Label(window,text=row["name"]).grid(row=i,column=0,sticky="w",padx=6,pady=3)
+            ttk.Label(window,text=row["strategy"]).grid(row=i,column=1,sticky="w",padx=6)
+            ttk.Combobox(window,textvariable=role,values=("training","validation","off"),state="readonly",width=12).grid(row=i,column=2,padx=6)
+            ttk.Entry(window,textvariable=url,width=40).grid(row=i,column=3,padx=6)
+            entries.append((row,role,url))
+        def save():
+            rows = [{**row,"role":role.get(),"url":url.get().strip()} for row,role,url in entries]
+            try:
+                save_catalogue(rows)
+            except (OSError,ValueError) as exc:
+                messagebox.showerror("Invalid settings",str(exc),parent=window)
+                return
+            self.catalogue = rows
+            self.refresh_library()
+            window.destroy()
+        ttk.Button(window,text="Save selection",command=save).grid(row=len(entries)+2,column=3,pady=10)
+
     def choose_resume(self):
         path = filedialog.askopenfilename(filetypes=[("PPO checkpoint", "*.zip"), ("All files", "*")])
         if path:
@@ -151,10 +197,12 @@ class Dashboard:
     def choose_opponents(self):
         self.opponents = filedialog.askopenfilenames(filetypes=[("PPO checkpoint", "*.zip")])
         self.opponent_label.configure(text=f"{len(self.opponents)} training")
+        self.refresh_library()
 
     def choose_validation(self):
         self.validation = filedialog.askopenfilenames(filetypes=[("PPO checkpoint", "*.zip")])
         self.validation_label.configure(text=f"{len(self.validation)} validation")
+        self.refresh_library()
 
     def has_checkpoint(self):
         return self.directory is not None and (
@@ -194,10 +242,13 @@ class Dashboard:
             return
         try:
             output = Path(tempfile.mkdtemp(prefix="run-", dir=self.workspace.name))
+            from .opponents import catalogue_refs
+            training = catalogue_refs(self.catalogue, "training") + self.opponents
+            validation = catalogue_refs(self.catalogue, "validation") + self.validation
             cmd = training_command(output, int(self.inputs["Matches (0=unlimited)"].get()),
                                    int(self.inputs["Seed"].get()), 2 if self.players.get()=="1x1" else 4,
                                    self.inputs["CNN widths"].get(), int(self.inputs["Dense"].get()),
-                                   self.resume.get().strip(), self.opponents, self.validation,
+                                   self.resume.get().strip(), training, validation,
                                    int(self.inputs["Validation rounds"].get()))
             if self.resume.get().strip() and not Path(self.resume.get().strip()).is_file():
                 raise ValueError("Resume checkpoint does not exist")
@@ -248,7 +299,8 @@ class Dashboard:
                     validation = read_json(self.directory/"validation.json")
                     if validation:
                         reason = {"match_limit": "Match cap reached", "all_opponents_beaten": "All training opponents beaten consecutively"}.get(data.get("stop_reason"), "Training ended")
-                        breakdown = "  |  ".join(f"{Path(p).parent.name}/{Path(p).name}: {r['wins']}/{r['games']}" for p,r in validation["by_opponent"].items())
+                        from .opponents import opponent_name
+                        breakdown = "  |  ".join(f"{opponent_name(p)}: {r['wins']}/{r['games']}" for p,r in validation["by_opponent"].items())
                         self.detail.set(f"{reason}  •  Validation {validation['completed']}/{validation['total']} matches  |  Wins {validation['wins']}\n{breakdown}")
                         self.progress["value"] = 100*validation["completed"]/validation["total"]
                     rate = data["win_rate"]
