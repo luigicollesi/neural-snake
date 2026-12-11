@@ -140,6 +140,9 @@ class Telemetry(BaseCallback):
                     recent_other_body_deaths=sum("other_body" in x[7] for x in self.recent),
                     recent_head_to_head_deaths=sum("head_to_head" in x[7] for x in self.recent),
                     recent_starvation_deaths=sum("starvation" in x[7] for x in self.recent),
+                    rollout_target=getattr(self,"last_rollout_target",None),
+                    rollout_size=getattr(self,"last_rollout_size",None),
+                    minibatch_size=getattr(self,"last_minibatch_size",None),
                     parameters=parameters(self.model), **ppo_metrics(self.model))
         if self.goal is not None:
             lineup = self.training_env.get_attr('lineup', indices=0)[0]

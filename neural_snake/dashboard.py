@@ -606,7 +606,7 @@ class Dashboard:
             return
         self.console.configure(state="normal")
         for line in text.splitlines(keepends=True):
-            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]","[Growth]","[Pruning]")) else ""
+            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]","[Growth]","[Batch]","[Pruning]")) else ""
             self.console.insert("end",line,tag)
         lines=int(self.console.index("end-1c").split(".")[0])
         if lines>LOG_LINES:
@@ -754,6 +754,8 @@ class Dashboard:
             if data.get("active_agent"):
                 detail+=f"  •  Rede {data['active_agent']}"
                 active=next((a for a in agents if a["name"]==data["active_agent"]),{})
+                if phase=="qualification" and active.get("rollout_target"):
+                    detail+=f"  •  Lote {active['rollout_target']} transições"
                 trend=active.get("reward_trend") or {}
                 if active.get("trend_matches"):
                     detail+=f"  •  Bônus +{trend['bonus']:.2f} / perdas −{trend['loss']:.2f} ({active['trend_matches']} partidas)"

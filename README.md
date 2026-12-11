@@ -296,8 +296,9 @@ O Actor define uma distribuição de ações; o Critic estima o retorno esperado
 | GAE lambda | 0,95 |
 | Coeficiente de entropia | 0,01 |
 | Target KL | 0,02 |
-| Rollout padrão | 256 transições |
-| Minibatch padrão (um ambiente) | 64 |
+| Rollout da qualificação | Adaptativo: 32 → 64 → 128 → 256 transições |
+| Rollout padrão do treinador headless | 256 transições |
+| Minibatch da qualificação (um ambiente) | Até 64, limitado pelo lote efetivamente coletado |
 | Épocas PPO | 10 na qualificação; até 5 no Self-Play |
 
 A qualificação usa o coletor de partidas da aplicação; a arquitetura e o PPO são compartilhados com o treinador headless. O target KL é uma heurística de interrupção antecipada do otimizador, não uma garantia de divergência máxima. Os valores são configurações experimentais, não hiperparâmetros cientificamente demonstrados como ótimos para este jogo.
@@ -336,11 +337,21 @@ Cada rede é inicializada independentemente e recebe um checkpoint inicial. A se
 
 ### 3. Qualificação individual
 
-As redes enfrentam os adversários externos em rotação. Cada rede recebe um lote PPO de 256 transições e, se necessário, lotes adicionais até concluir a partida em andamento; isso evita partidas simultâneas nos mesmos serviços externos. Redes qualificadas saem da rotação. Os estados do PPO, a cobertura de vitórias e as métricas de cada rede são preservados. A rotação percorre os adversários em grupos de uma ou três cobras, conforme o modo. A rede precisa acumular vitórias consecutivas cuja cobertura inclua todos os adversários de treino. Uma derrota ou empate reinicia a cobertura e a sequência.
+As redes enfrentam os adversários externos em rotação. Cada rede começa com um lote PPO de 32 transições e, se necessário, recebe lotes adicionais até concluir a partida em andamento; isso evita partidas simultâneas nos mesmos serviços externos. Redes qualificadas saem da rotação. Os estados do PPO, a cobertura de vitórias e as métricas de cada rede são preservados. A rotação percorre os adversários em grupos de uma ou três cobras, conforme o modo. A rede precisa acumular vitórias consecutivas cuja cobertura inclua todos os adversários de treino. Uma derrota ou empate reinicia a cobertura e a sequência.
 
 Exemplo: num duelo com seis adversários, vencer quatro adversários consecutivos corresponde a quatro de seis cobertos. Uma derrota zera essa cobertura, mas não apaga os pesos aprendidos.
 
 Cada rede cresce independentemente quando os critérios de estagnação são atendidos. Somente após todas se qualificarem começa o Self-Play. Os serviços externos de treino são encerrados nesse ponto.
+
+#### Lotes adaptativos na qualificação
+
+Cada rede possui uma progressão independente de 32, 64, 128 e 256 transições por lote. O tamanho menor permite atualizar a política mais frequentemente por transição coletada. A política permanece congelada durante cada coleta; os dados são consumidos uma única vez pelo PPO.
+
+O controlador só promove o lote após pelo menos 512 transições treinadas e três janelas não sobrepostas de pelo menos 100 partidas (arredondadas para completar a rotação dos adversários). Ambas as comparações sucessivas precisam satisfazer os critérios de melhoria de saldo, ganhos ou redução de perdas descritos em [crescimento adaptativo](#crescimento-adaptativo). O aumento acontece após uma atualização completa e no fim de um episódio. Estagnação não promove o lote. A evidência é reiniciada após cada promoção ou expansão estrutural, sem reiniciar os pesos ou o otimizador em uma promoção de lote.
+
+O minibatch efetivo é limitado pelo número real de transições, até 64. Lotes finais curtos são treinados sem descartar experiências. O limite KL e os demais hiperparâmetros do PPO permanecem inalterados. A interface apresenta o alvo do lote; os logs, history.csv e batch_schedule.csv registram os tamanhos reais e as promoções. Use `--qualification-batch 32`, `64`, `128` ou `256` para comparar um tamanho fixo com o modo adaptativo padrão.
+
+O aumento é uma heurística experimental baseada em recompensa observada, não uma demonstração causal de que lotes maiores sejam melhores. O Self-Play mantém seu protocolo populacional sincronizado.
 
 ### 4. Self-Play populacional
 
@@ -677,6 +688,7 @@ Documentação técnica: [Stable-Baselines3 PPO](https://stable-baselines3.readt
 | [population.py](neural_snake/population.py) | Orquestração do fluxo populacional |
 | [match_train.py](neural_snake/match_train.py) / [train.py](neural_snake/train.py) | Coletores por partidas e passos |
 | [self_play.py](neural_snake/self_play.py) / [tournament.py](neural_snake/tournament.py) | Experiências simultâneas, lotes e combinações |
+| [batch_schedule.py](neural_snake/batch_schedule.py) | Progressão de lotes da qualificação por tendência de recompensa |
 | [adaptive.py](neural_snake/adaptive.py) | Tendência de recompensas e crescimento automático |
 | [resize.py](neural_snake/resize.py) | Transferência de pesos, expansão e remoção física |
 | [importance.py](neural_snake/importance.py) | Calibração de ativações e contribuição neural |

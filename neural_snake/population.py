@@ -23,6 +23,7 @@ from .highlights import Highlights, MatchHighlights
 from .adaptive import RewardTrend, maybe_expand, parameter_count
 from .pruning import prune_population
 from .rewards import DEFAULT_REWARDS, RewardConfig
+from .batch_schedule import BatchSchedule, SIZES
 
 
 def agent_name(i):
@@ -65,6 +66,8 @@ def run_population(args,services,environments):
     rewards=RewardConfig.load(reward_path) if reward_path else DEFAULT_REWARDS
     rewards.save(output/'rewards.json')
     print(f'[Rewards] {rewards.to_dict()}',flush=True)
+    fixed_batch=getattr(args,'qualification_batch','adaptive')
+    fixed_batch=None if fixed_batch=='adaptive' else int(fixed_batch)
     count = args.players*2
     validate_pools(args.opponent,args.validation,args.players-1)
     torch.set_num_threads(2)
@@ -72,11 +75,11 @@ def run_population(args,services,environments):
     started = monotonic()
     models = []
     highlights = Highlights(output,[agent_name(i) for i in range(count)])
-    state = dict(phase="preparation", players=args.players, seed=args.seed, reward_config=rewards.to_dict(),
+    state = dict(phase="preparation", players=args.players, seed=args.seed, reward_config=rewards.to_dict(), qualification_batch=fixed_batch or 'adaptive',
                  agents=[dict(name=agent_name(i),status="pending",matches=0,covered=0,
                               wins=0,draws=0,deaths=0,full_draws=0,self_matches=0,reward=0.0,steps=0,saved_steps=0,
                               channels=list(args.channels),features=args.features,parameters=parameter_count(args.channels,args.features),
-                              expansions=0,reward_trend={},trend_matches=0)
+                              expansions=0,reward_trend={},trend_matches=0,rollout_target=fixed_batch or SIZES[0])
                          for i in range(count)], opponent_count=len(args.opponent),
                  cycle=0,round=0,completed_rounds=0,cycle_integrals=0,rounds=len(schedule(args.players)), arenas=[None,None],
                  setup=None,initialized=0,validation_progress={},
@@ -172,8 +175,8 @@ def run_population(args,services,environments):
             goal=MatchGoal(len(training),args.matches or None)
             agent=state["agents"][i]
             monitor=PopulationTelemetry(directory,goal,state,agent,publish,stop,
-                                        [opponent_name(p) for p in args.opponent],highlights)
-            session=match_batches(model,monitor,goal,directory,interleave=True)
+                                        [opponent_name(p) for p in args.opponent],highlights,fixed_batch=fixed_batch)
+            session=match_batches(model,monitor,goal,directory,interleave=True,capacity=lambda m=monitor:m.batch_schedule.target)
             batches.callback(session.close)
             sessions[i]=session
         del monitor,session
@@ -435,7 +438,7 @@ def run_population(args,services,environments):
 
 
 class PopulationTelemetry(Telemetry):
-    def __init__(self,directory,goal,state,agent,publish,stop,names,highlights):
+    def __init__(self,directory,goal,state,agent,publish,stop,names,highlights,fixed_batch=None):
         super().__init__(directory,None,goal=goal,opponent_names=names,record_replay=False)
         self.state,self.agent,self.publish_population,self.stop=state,agent,publish,stop
         self.highlights=highlights
@@ -444,7 +447,9 @@ class PopulationTelemetry(Telemetry):
         self.recorder=None
         self.last_log=float("-inf")
         slots=state["players"]-1
-        self.trend=RewardTrend(period=goal.count//gcd(goal.count,slots))
+        period=goal.count//gcd(goal.count,slots)
+        self.trend=RewardTrend(period=period)
+        self.batch_schedule=BatchSchedule(period=period,fixed=fixed_batch)
         self.skip_mixed_episode=False
 
     def after_update(self,model):
@@ -456,6 +461,16 @@ class PopulationTelemetry(Telemetry):
             if expanded:
                 # The next terminal reward may span the old and new policy.
                 self.skip_mixed_episode=not bool(model._last_episode_starts[0])
+                self.batch_schedule.reset(model.num_timesteps)
+            else:
+                event=self.batch_schedule.advance(model.num_timesteps,bool(model._last_episode_starts[0]))
+                if event:
+                    with (self.directory/'batch_schedule.csv').open('a',newline='',encoding='utf-8') as stream:
+                        writer=csv.DictWriter(stream,fieldnames=list(event))
+                        if stream.tell()==0:
+                            writer.writeheader()
+                        writer.writerow(event)
+                    print(f"[Batch] {self.agent['name']}: {event['old']} -> {event['new']} transitions | net {event['net_first']:+.3f} -> {event['net_last']:+.3f}",flush=True)
 
     def _on_step(self):
         info=self.locals["infos"][0]
@@ -465,6 +480,7 @@ class PopulationTelemetry(Telemetry):
                 self.skip_mixed_episode=False
             else:
                 self.trend.record(info["episode"]["r"],info["died"],bonus=info["reward_bonus"],loss=info["reward_loss"])
+                self.batch_schedule.record(info["reward_bonus"],info["reward_loss"])
         # DummyVecEnv resets automatically; terminal_board is the real event frame.
         result=super()._on_step()
         if self.recorder is None:
@@ -490,6 +506,10 @@ class PopulationTelemetry(Telemetry):
                               streak=self.goal.streak,qualifying_wins=self.wins,
                               steps=self.completed_steps,ppo=ppo_metrics(self.model),reward_trend=self.trend.summary(),
                               trend_matches=min(len(self.trend.samples),self.trend.window),
+                              rollout_target=self.batch_schedule.target,
+                              last_rollout=getattr(self,"last_rollout_size",0),
+                              last_minibatch=getattr(self,"last_minibatch_size",0),
+                              batch_diagnostic=self.batch_schedule.diagnostic(self.completed_steps),
                               qualifying_win_rate=sum(x[0] for x in self.recent)/len(self.recent) if self.recent else None,
                               mean_survived_turns=sum(x[5] for x in self.recent)/len(self.recent) if self.recent else None,
                               mean_fruits=sum(x[6] for x in self.recent)/len(self.recent) if self.recent else None,
@@ -499,7 +519,7 @@ class PopulationTelemetry(Telemetry):
             self.publish_population()
             now=monotonic()
             if force or now-self.last_log>=2:
-                print(f"[Qualification] {self.agent['name']} | matches {self.goal.matches} | coverage {len(self.goal.covered)}/{self.goal.count} | streak {self.goal.streak} | avg survived {self.agent['mean_survived_turns']} | avg fruits {self.agent['mean_fruits']} | deaths(last {len(self.recent)}): {self.agent['recent_death_causes']}",flush=True)
+                print(f"[Qualification] {self.agent['name']} | matches {self.goal.matches} | coverage {len(self.goal.covered)}/{self.goal.count} | streak {self.goal.streak} | batch {self.agent['last_rollout']}/{self.agent['rollout_target']} | batch status {self.agent['batch_diagnostic']['status']} | avg survived {self.agent['mean_survived_turns']} | avg fruits {self.agent['mean_fruits']} | deaths(last {len(self.recent)}): {self.agent['recent_death_causes']}",flush=True)
                 self.last_log=now
 
 
@@ -513,6 +533,8 @@ def main():
     p.add_argument("--opponent",action="append",default=[])
     p.add_argument("--validation",action="append",default=[])
     p.add_argument("--validation-rounds",type=int,default=20)
+    p.add_argument("--qualification-batch",choices=("adaptive",*(str(n) for n in SIZES)),default="adaptive",
+                   help="Adaptive qualification rollout size, or fixed size for controlled experiments")
     p.add_argument("--reward-config",type=Path,help="JSON reward profile (default: shaped rewards)")
     p.add_argument("--output",type=Path,required=True)
     args=p.parse_args()

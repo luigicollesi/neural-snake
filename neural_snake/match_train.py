@@ -83,10 +83,26 @@ def match_batches(model, monitor, goal, output, capacity=256, checkpoint_interva
             except StopAtBoundary:
                 reason = "manual_stop"
                 break
-            collect(model, env, callback, goal, capacity, finish_episode=finishing)
+            target = capacity() if callable(capacity) else capacity
+            collect(model, env, callback, goal, target, finish_episode=finishing)
             # Neural Snake uses constant learning-rate and clip schedules.
             model._current_progress_remaining = 1.0
-            model.train()
+            # A short rollout must not leave a one-sample remainder when
+            # a larger minibatch is possible. SB3 skips advantage
+            # normalization on truly singleton minibatches.
+            used=model.rollout_buffer.buffer_size
+            original_batch=model.batch_size
+            minibatch=min(original_batch,used)
+            while minibatch>2 and used%minibatch==1:
+                minibatch-=1
+            try:
+                model.batch_size=minibatch
+                model.train()
+            finally:
+                model.batch_size=original_batch
+            monitor.last_rollout_target=target
+            monitor.last_rollout_size=used
+            monitor.last_minibatch_size=minibatch
             monitor.completed_steps = model.num_timesteps
             after_update=getattr(monitor,"after_update",None)
             if after_update is not None and not goal.reason:

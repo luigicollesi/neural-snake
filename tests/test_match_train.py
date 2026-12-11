@@ -106,3 +106,29 @@ def test_interleaved_sessions_keep_independent_progress(tmp_path):
             session.close()
         for model in models:
             model.get_env().close()
+
+
+def test_dynamic_rollout_preserves_optimizer_and_trains_short_minibatches(tmp_path):
+    from neural_snake.match_train import match_batches
+    torch.set_num_threads(1)
+    pool=[lambda obs:0,lambda obs:0]
+    env=make_vec_env(lambda:SnakeEnv(players=2,max_turns=1,track_board=True,
+                         opponent_pool=pool,rotation=Rotation(2,1)),n_envs=1,seed=12)
+    model=PPO("MlpPolicy",env,n_steps=8,batch_size=8,n_epochs=1,device="cpu",seed=12)
+    goal=MatchGoal(2,100)
+    monitor=Telemetry(tmp_path,None,goal=goal,record_replay=False)
+    target=[4]
+    session=match_batches(model,monitor,goal,tmp_path,capacity=lambda:target[0],interleave=True)
+    optimizer=model.policy.optimizer
+    try:
+        next(session)
+        assert model.num_timesteps==4 and monitor.last_minibatch_size==4
+        target[0]=8
+        next(session)
+        assert model.num_timesteps==12 and monitor.last_minibatch_size==8
+        assert model.policy.optimizer is optimizer
+        assert model.batch_size==8 and model._n_updates==2
+        assert monitor.episodes==12
+    finally:
+        session.close()
+        env.close()
