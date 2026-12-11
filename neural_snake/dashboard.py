@@ -23,20 +23,24 @@ def read_json(path):
         return None
 
 
-def training_command(output, steps, seed, envs, channels, features, resume="", opponents=()):
+def training_command(output, matches, seed, players, channels, features, resume="", opponents=(), validation=(), rounds=20):
     widths = [int(x) for x in channels.split()]
-    if (not 1 <= steps <= 100_000_000 or not 0 <= seed <= 2**31-1
-            or not 1 <= envs <= 32 or not 1 <= len(widths) <= 8
-            or any(not 1 <= x <= 256 for x in widths) or not 1 <= features <= 512):
-        raise ValueError("Invalid steps, seed, environment count or architecture")
-    cmd = [sys.executable, "-u", "-m", "neural_snake.train",
-           "--steps", str(steps), "--seed", str(seed), "--envs", str(envs),
+    if (matches < 0 or not 0 <= seed <= 2**31-1 or players not in (2,4)
+            or not 1 <= len(widths) <= 8 or any(not 1 <= x <= 256 for x in widths)
+            or not 1 <= features <= 512 or not 1 <= rounds <= 1000):
+        raise ValueError("Invalid match configuration")
+    from .rotation import validate_pools
+    validate_pools(opponents, validation, players-1)
+    cmd = [sys.executable, "-u", "-m", "neural_snake.match_train",
+           "--matches", str(matches), "--seed", str(seed), "--players", str(players),
            "--channels", *map(str, widths), "--features", str(features),
-           "--output", str(output), "--telemetry"]
+           "--validation-rounds", str(rounds), "--output", str(output)]
     if resume:
         cmd.extend(("--resume", resume))
     for path in opponents:
         cmd.extend(("--opponent", path))
+    for path in validation:
+        cmd.extend(("--validation", path))
     return cmd
 
 
@@ -46,6 +50,7 @@ class Dashboard:
         self.process = None
         self.directory = None
         self.opponents = ()
+        self.validation = ()
         self.replay = None
         self.frame_index = 0
         self.data = None
@@ -69,25 +74,33 @@ class Dashboard:
         controls.pack(fill="x", pady=8)
         self.inputs = {}
         for col, (name, value, width) in enumerate([
-            ("Steps", "100000", 12), ("Seed", "42", 8), ("Envs", "4", 5),
+            ("Matches (0=unlimited)", "1000", 12), ("Seed", "42", 8), ("Validation rounds", "20", 8),
             ("CNN widths", "16 16", 12), ("Dense", "32", 7)]):
             ttk.Label(controls, text=name).grid(row=0, column=col, sticky="w", padx=3)
             variable = tk.StringVar(value=value)
             ttk.Entry(controls, textvariable=variable, width=width).grid(row=1, column=col, padx=3, sticky="ew")
             self.inputs[name] = variable
+        self.players = tk.StringVar(value="1x1")
+        ttk.Label(controls, text="Mode").grid(row=0, column=5)
+        ttk.Combobox(controls, textvariable=self.players, values=("1x1","4-player battle royale"), state="readonly", width=22).grid(row=1,column=5,padx=3)
         self.start_button = ttk.Button(controls, text="Start training", command=self.start)
-        self.start_button.grid(row=1, column=5, padx=5)
+        self.start_button.grid(row=1, column=6, padx=5)
         self.stop_button = ttk.Button(controls, text="Stop & save", command=self.stop, state="disabled")
-        self.stop_button.grid(row=1, column=6, padx=5)
+        self.stop_button.grid(row=1, column=7, padx=5)
         self.resume = tk.StringVar()
         paths = ttk.Frame(outer)
         paths.pack(fill="x", pady=4)
         ttk.Label(paths, text="Resume model").pack(side="left")
         ttk.Entry(paths, textvariable=self.resume).pack(side="left", fill="x", expand=True, padx=6)
         ttk.Button(paths, text="Browse", command=self.choose_resume).pack(side="left")
-        ttk.Button(paths, text="Frozen opponents", command=self.choose_opponents).pack(side="left", padx=5)
-        self.opponent_label = ttk.Label(paths, text="Random baseline")
+        ttk.Button(paths, text="Training opponents", command=self.choose_opponents).pack(side="left", padx=5)
+        self.opponent_label = ttk.Label(paths, text="0 training")
         self.opponent_label.pack(side="left")
+        ttk.Button(paths, text="Validation opponents", command=self.choose_validation).pack(side="left", padx=5)
+        self.validation_label = ttk.Label(paths, text="0 validation")
+        self.validation_label.pack(side="left")
+        self.detail = tk.StringVar(value="Select distinct training and validation checkpoints.")
+        ttk.Label(outer, textvariable=self.detail, foreground=MUTED, wraplength=1100).pack(anchor="w")
         self.status = tk.StringVar(value="Ready — no training started")
         ttk.Label(outer, textvariable=self.status, foreground=MUTED).pack(anchor="w", pady=4)
         self.progress = ttk.Progressbar(outer, maximum=100)
@@ -131,17 +144,22 @@ class Dashboard:
 
     def choose_opponents(self):
         self.opponents = filedialog.askopenfilenames(filetypes=[("PPO checkpoint", "*.zip")])
-        self.opponent_label.configure(text=f"{len(self.opponents)} frozen" if self.opponents else "Random baseline")
+        self.opponent_label.configure(text=f"{len(self.opponents)} training")
+
+    def choose_validation(self):
+        self.validation = filedialog.askopenfilenames(filetypes=[("PPO checkpoint", "*.zip")])
+        self.validation_label.configure(text=f"{len(self.validation)} validation")
 
     def start(self):
         if self.process is not None:
             return
         try:
             output = Path("runs/local") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            cmd = training_command(output, int(self.inputs["Steps"].get()),
-                                   int(self.inputs["Seed"].get()), int(self.inputs["Envs"].get()),
+            cmd = training_command(output, int(self.inputs["Matches (0=unlimited)"].get()),
+                                   int(self.inputs["Seed"].get()), 2 if self.players.get()=="1x1" else 4,
                                    self.inputs["CNN widths"].get(), int(self.inputs["Dense"].get()),
-                                   self.resume.get().strip(), self.opponents)
+                                   self.resume.get().strip(), self.opponents, self.validation,
+                                   int(self.inputs["Validation rounds"].get()))
             if self.resume.get().strip() and not Path(self.resume.get().strip()).is_file():
                 raise ValueError("Resume checkpoint does not exist")
             if any(not Path(p).is_file() for p in self.opponents):
@@ -182,18 +200,24 @@ class Dashboard:
                 if data:
                     self.data = data
                     steps = data["steps"]-data["initial_steps"]
-                    self.progress["value"] = min(100, 100*steps/data["target_steps"])
+                    limit = data.get("match_limit")
+                    self.progress["value"] = min(100, 100*data["episodes"]/limit) if limit else 100*data.get("covered",0)/max(1,data.get("opponent_count",1))
+                    self.detail.set(f"Coverage {data.get('covered',0)}/{data.get('opponent_count',0)}  |  Consecutive wins {data.get('streak',0)}  |  Current opponents: {data.get('lineup','')}")
+                    validation = read_json(self.directory/"validation.json")
+                    if validation:
+                        self.detail.set(f"Validation {validation['completed']}/{validation['total']} matches  |  Wins {validation['wins']}  |  Results in validation.json")
+                        self.progress["value"] = 100*validation["completed"]/validation["total"]
                     rate = data["win_rate"]
                     reward = data["mean_reward"]
                     self.metrics.set(
-                        f"Steps {steps:,} / {data['target_steps']:,}  |  "
+                        f"Matches {data['episodes']:,} / {limit or 'unlimited'}  |  Steps {steps:,}  |  "
                         f"Updated {data['completed_steps']:,}  |  "
                         f"{data['steps_per_second']:,.0f} steps/s  |  "
                         f"Matches {data['episodes']:,}  |  "
                         f"Win (last {data['window']}) {rate:.1%}  |  Reward {reward:+.2f}"
                         if rate is not None else f"Steps {steps:,}  |  waiting for completed matches")
                     if self.process and not (self.directory/"stop.request").exists():
-                        self.status.set(f"Training  •  {data['parameters']:,} parameters  •  {data['elapsed_seconds']:.0f}s")
+                        self.status.set(f"{data['status'].capitalize()}  •  {data['parameters']:,} parameters  •  {data['elapsed_seconds']:.0f}s")
                 replay = read_json(self.directory / "replay.json")
                 if replay and replay["step"] != self.replay_stamp and (not self.replay or self.frame_index == 0 or self.mode.get() == "live"):
                     self.replay = replay["frames"]
@@ -214,7 +238,9 @@ class Dashboard:
                 self.stop_button.configure(state="disabled")
                 if code == 0 and (self.directory / "model.zip").is_file():
                     stopped = (self.directory / "stop.request").exists()
-                    self.status.set("Stopped safely — model saved" if stopped else "Training completed — model saved")
+                    self.status.set("Stopped safely — model saved" if stopped else "Training and validation completed — model saved")
+                    if self.data and self.data.get("status") == "validation_interrupted":
+                        self.status.set("Validation interrupted — model saved")
                     self.resume.set(str(self.directory / "model.zip"))
                 else:
                     self.status.set(f"Training failed (exit {code}) — see train.log; checkpoints may be recoverable")
@@ -253,7 +279,7 @@ class Dashboard:
                         a,b=ox+x*cell,oy+y*cell
                         canvas.create_rectangle(a+2,b+2,a+cell-2,b+cell-2,fill=COLORS[i],outline="#ffffff" if j==0 else "",width=2)
             canvas.create_text(w/2,min(h-10,oy+n*cell+12),
-                text="   ".join(f"{i+1}: {len(s['body'])} | HP {s['health']}" if s["alive"] else f"{i+1}: dead" for i,s in enumerate(board["snakes"])),
+                text="   ".join(f"{i+1}: {len(s['body'])} | HP {s['health']}" if s["alive"] else f"{i+1}: dead" for i,s in enumerate(board["snakes"]) if s["body"]),
                 fill=MUTED, font=("TkDefaultFont",9))
         self.root.after(max(30,int(1000/self.speed.get())) if self.mode.get()=="replay" else 250, self.render_board)
 

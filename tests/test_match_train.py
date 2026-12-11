@@ -1,0 +1,34 @@
+import json
+import torch
+from stable_baselines3 import PPO
+from stable_baselines3.common.env_util import make_vec_env
+from neural_snake.env import SnakeEnv
+from neural_snake.match_train import train_matches, validate
+from neural_snake.rotation import Rotation, MatchGoal
+from neural_snake.telemetry import Telemetry
+
+
+def test_exact_cap_and_partial_update(tmp_path):
+    torch.set_num_threads(1)
+    pool = [lambda obs: 0, lambda obs: 1]
+    goal = MatchGoal(2, 1)
+    env = make_vec_env(lambda: SnakeEnv(players=2, max_turns=1, track_board=True,
+                                       opponent_pool=pool, rotation=Rotation(2,1)), n_envs=1)
+    model = PPO("MlpPolicy", env, n_steps=8, batch_size=8, n_epochs=1, device="cpu", seed=7)
+    monitor = Telemetry(tmp_path, None, goal=goal)
+    assert train_matches(model, monitor, goal, tmp_path, capacity=8) == "match_limit"
+    assert model.num_timesteps == goal.matches == monitor.episodes == 1
+    assert model._n_updates == 1
+    assert monitor.completed_steps == 1
+    assert model.rollout_buffer.buffer_size == 1
+    assert json.loads((tmp_path/"live.json").read_text())["episodes"] == 1
+
+
+def test_validation_does_not_train(tmp_path):
+    torch.set_num_threads(1)
+    model = PPO("MlpPolicy", SnakeEnv(players=2), n_steps=8, batch_size=8, device="cpu")
+    before = {k:v.clone() for k,v in model.policy.state_dict().items()}
+    report = validate(model, [lambda obs: 0], ["heldout"], 2, 2, 100, tmp_path)
+    assert report["complete"] and report["completed"] == 2
+    assert model.num_timesteps == 0
+    assert all(torch.equal(v, model.policy.state_dict()[k]) for k,v in before.items())
