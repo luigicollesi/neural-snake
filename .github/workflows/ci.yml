@@ -23,3 +23,5 @@ jobs:
       - run: python -m neural_snake.resize prune runs/grown/model.zip --channels 12 12 12 --features 24 --output runs/pruned
       - run: python -m neural_snake.compare runs/smoke/model.zip runs/pruned/model.zip --games 5 --output runs/comparison.json
       - run: python -m neural_snake.export runs/pruned/model.zip runs/actor.pt
+      - run: python -m neural_snake.train --steps 256 --envs 1 --telemetry --output runs/telemetry
+      - run: python -c "import json; from pathlib import Path; p=Path('runs/telemetry'); assert json.loads((p/'live.json').read_text())['status']=='completed'; assert (p/'model.zip').is_file(); assert (p/'history.csv').is_file(); assert (p/'replay.json').is_file()"

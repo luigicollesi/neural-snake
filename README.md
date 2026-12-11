@@ -14,6 +14,20 @@ A reproducible experiment: learn to win competitive Snake using reinforcement le
 
 On Windows activate with `.venv\Scripts\activate`. The game engine itself uses only the standard library.
 
+## Local desktop training
+
+On Ubuntu/Debian, install Tk if it is missing: `sudo apt install python3-tk` (use the matching package for your Python version if necessary). On Windows, enable Tcl/Tk in the Python installer. Verify with `python -m tkinter`.
+
+    python -m neural_snake.dashboard
+
+The dashboard launches the existing trainer in a separate process. Choose steps, seed, number of environments, CNN widths and dense width; optionally select a trusted PPO checkpoint and frozen opponent checkpoints. New architecture fields are ignored on resume because the saved architecture is restored. Start training, watch sampled real states of environment 1 or play back a complete recorded episode at 1–30 FPS. Live sampling skips turns and never throttles training. The four plots show rolling win/death rates, mean reward, mean episode length and throughput; rolling values use the most recent 100 completed learner episodes across all environments. These are training metrics, not independent evaluation.
+
+Stop & save requests a stop at the next completed PPO update; it does not interrupt a rollout. Wait for the saved status before closing. A completed run automatically populates the resume field, and every new run has a fresh output directory in runs/local/. Clear the field to train from scratch. To resume a checkpoint downloaded from Actions, unzip the outer artifact and select its model.zip. External open-source opponents are not integrated yet.
+
+    python -m neural_snake.train --steps 100000 --telemetry --output runs/manual
+
+Telemetry is optional and adds live.json, history.csv, replay.json and a stop.request convention. Dashboard runs also include train.log. Graph history is saved to CSV; the window displays the last 600 samples. Replay stores a sampled completed episode, not every game. No telemetry or Tk dependency is needed for normal headless Actions runs.
+
 ## How it works
 
 * Four snakes on a 15×15 board, moving simultaneously. Last survivor wins. No movement masks.
@@ -51,6 +65,8 @@ Repeat --opponent in the local training CLI to sample frozen historical checkpoi
       env.py        # Gymnasium adapter and observation encoding
       network.py    # configurable CNN
       train.py      # PPO training and checkpointing
+      telemetry.py  # optional real-game samples and training metrics
+      dashboard.py  # desktop UI, separate trainer process
       evaluate.py   # reproducible baseline evaluation
       resize.py     # growth and pruning
       compare.py    # paired evaluation and CPU benchmark

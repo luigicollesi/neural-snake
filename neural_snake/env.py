@@ -27,9 +27,10 @@ def observe(game, player):
 
 
 class SnakeEnv(gym.Env):
-    def __init__(self, opponent=None, size=15, max_turns=1000, opponent_pool=None):
+    def __init__(self, opponent=None, size=15, max_turns=1000, opponent_pool=None, track_board=False):
         super().__init__()
         self.size = size
+        self.track_board = track_board
         self.max_turns = max_turns
         self.opponent = opponent
         self.opponent_pool = list(opponent_pool or [])
@@ -62,4 +63,7 @@ class SnakeEnv(gym.Env):
         truncated = self.game.finished and not terminated
         info = {"won": won, "died": died, "turns": self.game.turn,
                 "draw": truncated}
+        if self.track_board and (terminated or truncated):
+            from .telemetry import snapshot
+            info["terminal_board"] = snapshot(self.game)
         return observe(self.game, 0), reward, terminated, truncated, info

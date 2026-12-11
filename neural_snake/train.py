@@ -24,6 +24,7 @@ def main():
     p.add_argument("--opponent", type=Path, action="append", default=[])
     p.add_argument("--channels", type=int, nargs="+", default=[16, 16])
     p.add_argument("--features", type=int, default=32)
+    p.add_argument("--telemetry", action="store_true", help="Write local dashboard data and accept stop requests")
     args = p.parse_args()
     if args.steps < 1 or args.envs < 1 or args.features < 1 or min(args.channels) < 1:
         p.error("steps, envs and architecture sizes must be positive")
@@ -32,7 +33,7 @@ def main():
     frozen = [PPO.load(path, device="cpu") for path in args.opponent]
     pool = [lambda obs, policy=policy: policy.predict(obs, deterministic=False)[0]
             for policy in frozen]
-    env = make_vec_env(lambda: SnakeEnv(opponent_pool=pool),
+    env = make_vec_env(lambda: SnakeEnv(opponent_pool=pool, track_board=args.telemetry),
                        n_envs=args.envs, seed=args.seed)
     if args.resume:
         model = PPO.load(args.resume, env=env, device="cpu", seed=args.seed)
@@ -47,12 +48,23 @@ def main():
                         normalize_images=False, net_arch=dict(pi=[], vf=[])))
     callback = UpdatedCheckpoint(args.output / "checkpoints")
     starting_steps = model.num_timesteps
-    model.learn(total_timesteps=args.steps, callback=callback,
-                reset_num_timesteps=not bool(args.resume))
+    stopped = False
+    monitor = None
+    if args.telemetry:
+        from .telemetry import Telemetry, StopAtBoundary
+        monitor = Telemetry(args.output, args.steps)
+        try:
+            model.learn(total_timesteps=args.steps, callback=[callback, monitor],
+                        reset_num_timesteps=not bool(args.resume))
+        except StopAtBoundary:
+            stopped = True
+    else:
+        model.learn(total_timesteps=args.steps, callback=callback,
+                    reset_num_timesteps=not bool(args.resume))
     atomic_save(model, args.output / "model.zip")
     manifest = {"steps": model.num_timesteps, "requested_additional_steps": args.steps,
                 "actual_additional_steps": model.num_timesteps - starting_steps,
-                "seed": args.seed, "envs": args.envs,
+                "seed": args.seed, "envs": args.envs, "stopped": stopped,
                 "resumed_from": str(args.resume) if args.resume else None,
                 "opponents": [str(path) for path in args.opponent] or ["random"],
                 "policy_parameters": sum(p.numel() for p in model.policy.parameters()),
@@ -60,6 +72,8 @@ def main():
                 "python": platform.python_version(), "torch": str(torch.__version__),
                 "numpy": np.__version__}
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    if monitor:
+        monitor.publish(status="stopped" if stopped else "completed", force=True)
     env.close()
 
 
