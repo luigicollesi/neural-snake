@@ -163,3 +163,43 @@ def test_dqn_epsilon_and_replay_persist_across_slices(tmp_path,monkeypatch):
             previous=model._n_updates
     finally:
         env.close()
+
+
+
+def test_ddqn_variants_real_training_evaluation_and_exports(tmp_path, monkeypatch):
+    import neural_snake.experiment as experiment
+    from neural_snake.dqn_variants import PrioritizedReplay, DuelingQNetwork
+    from neural_snake.network import load_model
+    from neural_snake import checkpoint
+    import csv
+    import zipfile
+    monkeypatch.setattr(experiment,"SLICE",32)
+    original=experiment.create_experiment_model
+    def create(*args):
+        model=original(*args)
+        model.learning_starts=16
+        return model
+    monkeypatch.setattr(experiment,"create_experiment_model",create)
+    args=Namespace(output=tmp_path,opponent=["battlesnake:snek@auto","battlesnake:snork@auto"],
+                   seed=7,steps=64,channels=[4],features=8,reward_config=None,
+                   suite="ddqn",eval_interval=32,eval_games=4)
+    state=run(args,pool_factory=lambda i:[lambda obs:0,lambda obs:1])
+    assert state["reason"]=="budget_completed"
+    assert all(a["verified_steps"]==64 and a["optimizer_updates"]>0 for a in state["agents"])
+    assert all([p["steps"] for p in a["evaluation_curve"]]==[0,32,64] for a in state["agents"])
+    rows=list(csv.DictReader((tmp_path/"evaluation_matches.csv").open()))
+    assert len(rows)==48
+    assert len({(r["seed"],r["opponent"]) for r in rows})==4
+    for i,name in enumerate("ABCD"):
+        model=load_model(tmp_path/f"model_{name}.zip")
+        assert isinstance(model,DoubleDQN)
+        assert model.experiment_variant==experiment.VARIANTS[i]
+        assert isinstance(model.replay_buffer,PrioritizedReplay)==(i==1)
+        assert isinstance(model.q_net,DuelingQNetwork)==(i==2)
+        assert model.n_steps==(3 if i==3 else 1)
+    monkeypatch.setattr(checkpoint.tempfile,"gettempdir",lambda:str(tmp_path/"volatile"))
+    path=checkpoint.export_population(tmp_path,tmp_path/"variants.zip")
+    with zipfile.ZipFile(path) as archive:
+        assert {"evaluation.csv","evaluation_matches.csv"}<=set(archive.namelist())
+        manifest=json.loads(archive.read("checkpoint_manifest.json"))
+        assert [manifest[f"model_{n}.zip"]["variant"] for n in "ABCD"]==list(experiment.VARIANTS)

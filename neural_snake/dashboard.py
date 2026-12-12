@@ -57,7 +57,9 @@ def population_command(output, players, opponents, validation, seed, reward_path
     return cmd
 
 
-def experiment_command(output, opponents, seed, reward_path):
+def experiment_command(output, opponents, seed, reward_path, steps=65536, suite="ddqn"):
+    if not 256<=steps<=1048576 or steps%256 or suite not in ("ddqn","legacy"):
+        raise ValueError("Orçamento inválido: múltiplo de 256 até 1.048.576")
     # Validate lightweight input in the UI; import learning code in the worker.
     from .opponents import parse_external
     if len(opponents)<2 or len(set(map(str,opponents)))!=len(opponents):
@@ -65,7 +67,7 @@ def experiment_command(output, opponents, seed, reward_path):
     if any((ext:=parse_external(ref)) and ext[1]!="auto" for ref in opponents):
         raise ValueError("O experimento exige adversários automáticos ou checkpoints locais")
     cmd=[sys.executable,"-u","-m","neural_snake.experiment","--seed",str(seed),"--output",str(output),
-         "--reward-config",str(reward_path)]
+         "--reward-config",str(reward_path),"--suite",suite,"--steps",str(steps)]
     for ref in opponents:
         cmd.extend(("--opponent",str(ref)))
     return cmd
@@ -269,9 +271,13 @@ class Dashboard:
         controls=ttk.Frame(outer)
         controls.pack(fill="x",pady=(12,8))
         self.players=tk.StringVar(value="1x1")
-        self.mode_select=ttk.Combobox(controls,textvariable=self.players,values=("1x1","Battle Royale","Experimento 1x1"),state="readonly",width=18)
+        self.mode_select=ttk.Combobox(controls,textvariable=self.players,values=("1x1","Battle Royale","Experimento 1x1","Experimento PPO 1x1"),state="readonly",width=22)
         self.mode_select.pack(side="left")
         self.mode_select.bind("<<ComboboxSelected>>",lambda event:self.refresh_idle())
+        self.experiment_steps=tk.StringVar(value="65536")
+        ttk.Label(controls,text="Passos/rede").pack(side="left",padx=(8,2))
+        self.budget_select=ttk.Combobox(controls,textvariable=self.experiment_steps,values=("65536","131072","262144","524288","1048576"),width=9,state="readonly")
+        self.budget_select.pack(side="left")
         self.library_button=ttk.Button(controls,text="Adversários",command=self.edit_catalogue)
         self.library_button.pack(side="left",padx=8)
         self.reward_button=ttk.Button(controls,text="Recompensas",command=self.edit_rewards)
@@ -370,7 +376,7 @@ class Dashboard:
         if self.process is not None or self.population_data:
             return
         count=8 if self.players.get()=="Battle Royale" else 4
-        self.detail.set("4 métodos • 65.536 transições por rede • sem expansão ou poda" if self.players.get()=="Experimento 1x1" else f"{count} redes independentes • sem limite de treinamento • conclusão por convergência")
+        self.detail.set("4 métodos • orçamento por rede configurável • sem expansão ou poda" if self.players.get() in ("Experimento 1x1","Experimento PPO 1x1") else f"{count} redes independentes • sem limite de treinamento • conclusão por convergência")
         self.metrics["qualified"].set(f"0 / {count}")
         self.display_names=[chr(65+i) for i in range(count)]
         self.update_table([dict(name=name,status="pending",covered=0,self_matches=0) for name in self.display_names],0)
@@ -554,12 +560,12 @@ class Dashboard:
             training=catalogue_refs(self.catalogue,"training")+self.opponents
             validation=catalogue_refs(self.catalogue,"validation")+self.validation
             output=Path(tempfile.mkdtemp(prefix="run-",dir=self.workspace.name))
-            experimental=self.players.get()=="Experimento 1x1"
+            experimental=self.players.get() in ("Experimento 1x1","Experimento PPO 1x1")
             players=4 if self.players.get()=="Battle Royale" else 2
             reward_path=output/'rewards.json'
             self.reward_config.save(reward_path)
             seed=secrets.randbelow(2**31-8)
-            cmd=experiment_command(output,training,seed,reward_path) if experimental else population_command(output,players,training,validation,seed,reward_path)
+            cmd=experiment_command(output,training,seed,reward_path,int(self.experiment_steps.get()),"legacy" if self.players.get()=="Experimento PPO 1x1" else "ddqn") if experimental else population_command(output,players,training,validation,seed,reward_path)
             with (output/"train.log").open("w",encoding="utf-8") as stream:
                 proc=subprocess.Popen(cmd,stdout=stream,stderr=subprocess.STDOUT)
         except (OSError,ValueError) as exc:
@@ -608,7 +614,7 @@ class Dashboard:
         if self.process is not None:
             (self.directory/"stop.request").touch()
             self.status.set("Interrupção solicitada")
-            self.detail.set("Concluindo a rotação das quatro redes e verificando checkpoints." if self.players.get()=="Experimento 1x1" else "Finalizando a etapa segura atual e salvando os modelos.")
+            self.detail.set("Concluindo a rotação das quatro redes e verificando checkpoints." if self.players.get() in ("Experimento 1x1","Experimento PPO 1x1") else "Finalizando a etapa segura atual e salvando os modelos.")
             self.stop_button.configure(state="disabled")
 
     def close(self):
@@ -632,7 +638,7 @@ class Dashboard:
             return
         self.console.configure(state="normal")
         for line in text.splitlines(keepends=True):
-            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]","[Growth]","[Batch]","[Pruning]")) else ""
+            tag="error" if any(word in line.lower() for word in ("error","traceback","failed","fatal")) else "milestone" if line.startswith(("[Experiment]","[Evaluation]","[Setup]","[Population]","[Qualification]","[Self-Play]","[Verification]","[Validation]","[Growth]","[Batch]","[Pruning]")) else ""
             self.console.insert("end",line,tag)
         lines=int(self.console.index("end-1c").split(".")[0])
         if lines>LOG_LINES:
@@ -796,13 +802,15 @@ class Dashboard:
         self.update_table(agents,data["opponent_count"])
 
     def update_table(self,agents,total):
-        experimental=bool((self.population_data or {}).get("experiment")) if self.population_data else self.players.get()=="Experimento 1x1"
+        experimental=bool((self.population_data or {}).get("experiment")) if self.population_data else self.players.get() in ("Experimento 1x1","Experimento PPO 1x1")
         self.metric_titles["qualified"].set("Orçamento concluído" if experimental else "Qualificados")
         self.metric_titles["cycle"].set("Rotações" if experimental else "Ciclos")
         self.table.heading("model",text="Rede / método" if experimental else "Rede / parâm.")
         for col,label in (("coverage","Transições" if experimental else "Progresso"),("draws","Turnos" if experimental else "Integ."),("validation","Frutas" if experimental else "Validação")):
             self.table.heading(col,text=label)
-        self.chart_title.set("SOBREVIVÊNCIA  /  por transições" if experimental else "OCUPAÇÃO  /  últimas partidas")
+        evaluated=experimental and (self.population_data or {}).get("suite")=="ddqn"
+        self.chart_title.set("SOBREVIVÊNCIA / avaliação sem exploração" if evaluated else "SOBREVIVÊNCIA / treino" if experimental else "OCUPAÇÃO  /  últimas partidas")
+        self.table.heading("wins",text="Vitórias aval." if evaluated else "Vitórias")
         self.table.configure(height=len(agents))
         names={a["name"] for a in agents}
         for item in self.table.get_children():
@@ -826,6 +834,9 @@ class Dashboard:
                     value=a.get(key)
                     return f"{value:.2f}" if value is not None else "—"
                 vals=(a["name"]+" · "+a.get("method",""),coverage,vals[2],number("mean_survived_turns"),number("mean_fruits"),vals[5])
+                if evaluated:
+                    e=a.get("evaluation")
+                    vals=(vals[0],coverage,f"{e['win_rate']:.1%}" if e else "—",f"{e['survival']:.2f}" if e else "—",f"{e['fruits']:.2f}" if e else "—",f"{e['reward']:+.2f}" if e else "—")
             if self.table.exists(a["name"]):
                 self.table.item(a["name"],values=vals,tags=(str(i),))
             else:
@@ -965,7 +976,8 @@ class Dashboard:
 
     def draw_experiment_chart(self,c,w,h):
         agents=self.population_data["agents"]
-        points=[p for a in agents for p in a.get("curve",[]) if p["survival"] is not None]
+        curve_key="evaluation_curve" if self.population_data.get("suite")=="ddqn" else "curve"
+        points=[p for a in agents for p in a.get(curve_key,[]) if p["survival"] is not None]
         if not points:
             c.create_text(w/2,h/2,text="Aguardando partidas",fill=MUTED)
             return
@@ -979,7 +991,7 @@ class Dashboard:
             c.create_text(left-5,y,text=f"{upper*fraction:.0f}",fill=MUTED,anchor="e")
         for i,a in enumerate(agents):
             xy=[]
-            for p in a.get("curve",[]):
+            for p in a.get(curve_key,[]):
                 if p["survival"] is not None:
                     xy.extend((left+(p["steps"]-low)*(right-left)/max(1,high-low),
                                bottom-p["survival"]/upper*(bottom-top)))

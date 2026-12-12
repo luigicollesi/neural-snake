@@ -146,12 +146,19 @@ def export_population(source, destination):
     provenance={}
     for name,p in models:
         algorithm=checkpoint_algorithm(p)
-        if state.get("experiment") and algorithm!=("double_dqn" if name=="model_D.zip" else "ppo"):
+        if state.get("experiment") and algorithm!=("double_dqn" if state.get("suite")=="ddqn" or name=="model_D.zip" else "ppo"):
             raise ValueError(f"Algorithm mismatch for {name}")
         with p.open("rb") as stream:
             digest=hashlib.file_digest(stream,"sha256").hexdigest()
         provenance[name]={"steps":checkpoint_steps(p),"source":str(p.relative_to(source)),
                           "algorithm":algorithm,"sha256":digest}
+        if state.get("suite")=="ddqn":
+            with zipfile.ZipFile(p) as archive:
+                variant=json.loads(archive.read("data")).get("experiment_variant","baseline")
+            expected=("baseline","per","dueling","n_step")[ord(name[6])-65]
+            if variant!=expected:
+                raise ValueError(f"Variant mismatch for {name}")
+            provenance[name]["variant"]=variant
     with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".neural-snake-",
                                      suffix=".partial", delete=False) as stream:
         staged = Path(stream.name)
@@ -160,7 +167,7 @@ def export_population(source, destination):
             for name,p in models:
                 archive.write(p,name)
             archive.writestr('checkpoint_manifest.json',json.dumps(provenance,indent=2))
-            for p in (source/"population.json", source/"rewards.json", source/"validation.json", source/"self_play.csv", source/"self_play_matches.csv", source/"comparison.csv"):
+            for p in (source/"population.json", source/"rewards.json", source/"validation.json", source/"self_play.csv", source/"self_play_matches.csv", source/"comparison.csv",source/"evaluation.csv",source/"evaluation_matches.csv"):
                 if p.is_file():
                     archive.write(p,p.name)
             for p in sorted([*source.glob("*/history.csv"),*source.glob("*/matches.csv"),*source.glob("*/growth.csv"),*source.glob("*/batch_schedule.csv"),*source.glob("*/pruning.csv")]):

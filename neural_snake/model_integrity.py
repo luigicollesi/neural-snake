@@ -20,6 +20,8 @@ def verify_model(original,path):
         loaded=load_model(path)
         if loaded.observation_space!=original.observation_space or loaded.action_space!=original.action_space:
             raise ValueError("Checkpoint spaces changed")
+        if getattr(loaded,"experiment_variant",None)!=getattr(original,"experiment_variant",None):
+            raise ValueError("Checkpoint variant changed")
         if loaded._n_updates!=original._n_updates:
             raise ValueError("Checkpoint update count changed")
         before,after=original.policy.state_dict(),loaded.policy.state_dict()

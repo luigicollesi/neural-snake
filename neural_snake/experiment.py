@@ -17,6 +17,8 @@ from stable_baselines3.common.env_util import make_vec_env
 
 from .checkpoint import atomic_save
 from .double_dqn import DoubleDQN
+from .dqn_variants import PrioritizedReplay, DuelingPolicy
+from .experiment_evaluation import evaluate_policy
 from .env import SnakeEnv
 from .highlights import Highlights, MatchHighlights
 from .match_train import match_batches
@@ -30,6 +32,9 @@ from .rotation import Rotation, validate_distinct_refs
 from .telemetry import Telemetry, write_json, append_rows
 
 METHODS = ("PPO", "PPO vf=0.1", "PPO SB3", "Double DQN")
+DDQN_METHODS = ("Double DQN", "DDQN + PER", "Dueling DDQN", "DDQN N-step")
+VARIANTS = ("baseline", "per", "dueling", "n_step")
+MAX_STEPS = 1048576
 BATCH = 32
 SLICE = 256
 DEFAULT_STEPS = 65536
@@ -45,23 +50,31 @@ def validate_experiment_refs(refs):
     validate_distinct_refs(refs)
 
 
-def create_experiment_model(index, env, channels, features, seed, horizon):
-    if index==3:
-        model=DoubleDQN("CnnPolicy",env,device="cpu",seed=seed,
+def create_experiment_model(index, env, channels, features, seed, horizon, suite="legacy"):
+    variant = VARIANTS[index] if suite=="ddqn" else "baseline"
+    if index==3 or suite=="ddqn":
+        options = {}
+        if variant=="per":
+            options["replay_buffer_class"] = PrioritizedReplay
+        elif variant=="n_step":
+            options["n_steps"] = 3
+        policy = DuelingPolicy if variant=="dueling" else "CnnPolicy"
+        model=DoubleDQN(policy,env,device="cpu",seed=seed,
                         learning_rate=3e-4,gamma=.995,buffer_size=8192,
                         learning_starts=512,batch_size=32,train_freq=4,gradient_steps=1,
                         target_update_interval=512,exploration_fraction=.5,
                         exploration_initial_eps=1.,exploration_final_eps=.05,
                         policy_kwargs=dict(features_extractor_class=SnakeCNN,
                             features_extractor_kwargs=dict(channels=tuple(channels),features_dim=features),
-                            normalize_images=False,net_arch=[]))
+                            normalize_images=False,net_arch=[]),**options)
+        model.experiment_variant=variant
         model.experiment_horizon=horizon
     else:
         model=PPO("CnnPolicy",env,device="cpu",seed=seed,n_steps=BATCH,batch_size=BATCH,
                   gamma=.995,gae_lambda=.95,learning_rate=3e-4,ent_coef=.01,
                   target_kl=.02,vf_coef=.1 if index==1 else .5,
                   policy_kwargs=policy_kwargs(channels,features))
-    model.experiment_algorithm="double_dqn" if index==3 else "ppo"
+    model.experiment_algorithm="double_dqn" if isinstance(model,DoubleDQN) else "ppo"
     return model
 
 
@@ -74,6 +87,7 @@ class ExperimentTelemetry(Telemetry):
         self.started_once=False
         self.recorder=None
         self.components=deque(maxlen=100)
+        self.action_deaths=deque(maxlen=100)
 
     def _on_training_start(self):
         if not self.started_once:
@@ -85,6 +99,8 @@ class ExperimentTelemetry(Telemetry):
         previous=self.board
         if "episode" in info:
             self.components.append((info["reward_bonus"],info["reward_loss"]))
+            if isinstance(self.model,DoubleDQN):
+                self.action_deaths.append((bool(getattr(self.model,"last_exploratory",False)),tuple(info["death_causes"])))
         result=super()._on_step()
         if self.recorder is None:
             names=[self.agent["name"],*[self.opponent_names[i] for i in info["lineup"]]]
@@ -111,7 +127,11 @@ class ExperimentTelemetry(Telemetry):
             self.agent.update(exploration_rate=self.model.exploration_rate,
                               replay_size=self.model.replay_buffer.size(),
                               warmup=self.model.num_timesteps<=self.model.learning_starts,
-                              td_loss=data.get("td_loss"))
+                              td_loss=data.get("td_loss"),
+                              exploratory_deaths=sum(e and bool(c) for e,c in self.action_deaths),
+                              greedy_deaths=sum(not e and bool(c) for e,c in self.action_deaths),
+                              exploratory_reverse=sum(e and "reverse" in c for e,c in self.action_deaths),
+                              greedy_reverse=sum(not e and "reverse" in c for e,c in self.action_deaths))
         self.publish_population()
 
 
@@ -127,7 +147,14 @@ def restore_rng(state):
 
 def run(args, pool_factory=None):
     validate_experiment_refs(args.opponent)
-    if args.steps<SLICE or args.steps%SLICE or not args.channels or min(args.channels)<1 or args.features<1:
+    suite=getattr(args,'suite','legacy')
+    if suite not in ('legacy','ddqn'):
+        raise ValueError('Unknown experiment suite')
+    interval=getattr(args,'eval_interval',4096)
+    games=getattr(args,'eval_games',120)
+    if suite=='ddqn' and (interval<SLICE or interval%SLICE or games<1):
+        raise ValueError('Evaluation interval must be a positive multiple of the rotation; games must be positive')
+    if args.steps>MAX_STEPS or args.steps<SLICE or args.steps%SLICE or not args.channels or min(args.channels)<1 or args.features<1:
         raise ValueError("Steps must be a positive multiple of 256; architecture must be positive")
     output=args.output
     output.mkdir(parents=True,exist_ok=True)
@@ -140,10 +167,10 @@ def run(args, pool_factory=None):
     stop=output/"stop.request"
     agents=[dict(name=chr(65+i),method=method,status="pending",matches=0,self_matches=0,
                  steps=0,covered=0,trend_matches=0,parameters=0,saved_steps=0,curve=[])
-            for i,method in enumerate(METHODS)]
-    state=dict(experiment=True,phase="preparation",players=2,agents=agents,
+            for i,method in enumerate(DDQN_METHODS if suite=='ddqn' else METHODS)]
+    state=dict(experiment=True,suite=suite,evaluation_interval=interval if suite=="ddqn" else None,evaluation_games=games if suite=="ddqn" else None,phase="preparation",players=2,agents=agents,
                seed=args.seed,budget=args.steps,cycle=0,initialized=0,opponent_count=len(args.opponent),
-               active_agent=None,setup=dict(done=0,total=4*len(args.opponent),ready=0,count=4*len(args.opponent)),
+               active_agent=None,setup=dict(done=0,total=(5 if suite=="ddqn" else 4)*len(args.opponent),ready=0,count=(5 if suite=="ddqn" else 4)*len(args.opponent)),
                reward_config=rewards.to_dict(),training=list(args.opponent),reason=None)
     highlights=Highlights(output,list("ABCD"))
     def publish():
@@ -174,7 +201,7 @@ def run(args, pool_factory=None):
                 env=make_vec_env(lambda pool=pool:SnakeEnv(players=2,track_board=True,opponent_pool=pool,
                                  rotation=Rotation(len(pool),1),reward_config=rewards),n_envs=1,seed=args.seed)
                 stack.callback(env.close)
-                model=create_experiment_model(i,env,args.channels,args.features,args.seed,args.steps)
+                model=create_experiment_model(i,env,args.channels,args.features,args.seed,args.steps, suite) if suite=="ddqn" else create_experiment_model(i,env,args.channels,args.features,args.seed,args.steps)
                 models.append(model)
                 agent["parameters"]=parameters(model)
                 directory=output/agent["name"]
@@ -182,7 +209,7 @@ def run(args, pool_factory=None):
                 monitor=ExperimentTelemetry(directory,state,agent,[opponent_name(p) for p in args.opponent],
                                             highlights,publish)
                 monitors.append(monitor)
-                if i<2:
+                if suite=='legacy' and i<2:
                     session=match_batches(model,monitor,None,directory,capacity=BATCH,yield_updates=True,checkpoint_interval=None)
                     stack.callback(session.close)
                     sessions[i]=session
@@ -191,8 +218,42 @@ def run(args, pool_factory=None):
                 agent["verified_steps"]=model.num_timesteps
                 state["initialized"]+=1
                 publish()
+            eval_pool=None
+            if suite=="ddqn":
+                if pool_factory is not None:
+                    eval_pool=pool_factory(4)
+                    state["setup"]["done"]+=len(args.opponent)
+                    state["setup"]["ready"]+=len(args.opponent)
+                else:
+                    manager=stack.enter_context(OpponentManager(output,2))
+                    eval_pool=[]
+                    for ref in args.opponent:
+                        if stop.exists():
+                            raise StartupCancelled("Evaluation setup cancelled")
+                        state["setup"]["current"]=f"Evaluation / {opponent_name(ref)}"
+                        publish()
+                        eval_pool.extend(load_opponents(manager.resolve([ref])))
+                        state["setup"]["done"]+=1
+                        state["setup"]["ready"]+=1
+                def evaluation():
+                    for model,agent in zip(models,agents):
+                        agent["status"]="evaluating"
+                        state["active_agent"]=agent["name"]
+                        publish()
+                        metrics, rows=evaluate_policy(model,eval_pool,rewards,args.seed,games)
+                        point=dict(steps=model.num_timesteps,**metrics)
+                        agent["evaluation"]=point
+                        agent["evaluation_curve"]=(agent.get("evaluation_curve",[])+[point])[-257:]
+                        append_rows(output/"evaluation.csv",[dict(model=agent["name"],method=agent["method"],**point)])
+                        append_rows(output/"evaluation_matches.csv",[dict(model=agent["name"],method=agent["method"],steps=model.num_timesteps,**row) for row in rows])
+                        agent["status"]="queued"
+                        print(f"[Evaluation] {agent['name']} | steps {model.num_timesteps} | survival {metrics['survival']:.2f} | win {metrics['win_rate']:.2%}",flush=True)
+                    state["active_agent"]=None
+                    publish()
             state["phase"]="experiment"
             publish()
+            if suite=="ddqn" and not stop.exists():
+                evaluation()
             while min(m.num_timesteps for m in models)<args.steps and not stop.exists():
                 state["cycle"]+=1
                 for i,(model,monitor,agent) in enumerate(zip(models,monitors,agents)):
@@ -205,7 +266,7 @@ def run(args, pool_factory=None):
                     publish()
                     restore_rng(random_states[i])
                     before=model.num_timesteps
-                    if i<2:
+                    if suite=='legacy' and i<2:
                         for _ in range(SLICE//BATCH):
                             next(sessions[i])
                     else:
@@ -220,6 +281,8 @@ def run(args, pool_factory=None):
                                reward=agent["reward_trend"]["net"],updates=agent["optimizer_updates"],
                                exploration_rate=agent.get("exploration_rate"),replay_size=agent.get("replay_size"),
                                td_loss=agent.get("td_loss"),
+                               exploratory_deaths=agent.get("exploratory_deaths"),greedy_deaths=agent.get("greedy_deaths"),
+                               exploratory_reverse=agent.get("exploratory_reverse"),greedy_reverse=agent.get("greedy_reverse"),
                                **{f"deaths_{k}":v for k,v in agent["recent_death_causes"].items()})
                     agent["curve"]=(agent["curve"]+[point])[-120:]
                     append_rows(output/"comparison.csv",[dict(model=agent["name"],method=agent["method"],**point)])
@@ -232,6 +295,8 @@ def run(args, pool_factory=None):
                     state["active_agent"]=None
                     highlights.publish()
                     publish()
+                if suite=="ddqn" and (models[0].num_timesteps%interval==0 or models[0].num_timesteps==args.steps):
+                    evaluation()
             if all(m.num_timesteps==args.steps for m in models):
                 reason="budget_completed"
             # Save weights and optimizer for every member at the last completed slice.
@@ -260,6 +325,9 @@ def main():
     parser.add_argument("--reward-config",type=Path)
     parser.add_argument("--seed",type=int,default=42)
     parser.add_argument("--steps",type=int,default=DEFAULT_STEPS)
+    parser.add_argument("--suite",choices=("ddqn","legacy"),default="ddqn")
+    parser.add_argument("--eval-interval",type=int,default=4096)
+    parser.add_argument("--eval-games",type=int,default=120)
     parser.add_argument("--channels",type=int,nargs="+",default=[16,16])
     parser.add_argument("--features",type=int,default=32)
     args=parser.parse_args()

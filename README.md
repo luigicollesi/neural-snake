@@ -592,9 +592,17 @@ O ZIP da população contém os ZIPs individuais, o manifesto checkpoint_manifes
 
 Os ZIPs individuais preservam a política e o otimizador. A exportação do Actor para TorchScript é separada e apropriada para inferência, não para retomar o PPO.
 
-## Comparação experimental de algoritmos (1×1)
+## Comparação experimental DDQN (1×1)
 
-Selecione **Experimento 1x1** na interface para acompanhar quatro métodos no mesmo painel, independentemente da qualificação populacional:
+**Experimento 1x1** agora executa A: Double DQN controle, B: DDQN + PER proporcional (alpha 0,6; beta 0,4→1), C: Dueling DDQN (valor + vantagem centralizada), D: DDQN N-step (3 passos, replay nativo SB3). A CNN, recompensas e demais hiperparâmetros são mantidos. O orçamento padrão é 65.536 por rede, configurável até 1.048.576. Avaliação greedy separada no passo zero, a cada 4.096 transições e no fim, 120 partidas por rede, mesmas seeds e rotação de adversários selecionados; adversários externos podem não ser determinísticos. O painel mostra métricas da última avaliação e a curva de avaliação; `comparison.csv` preserva métricas de treino e separa mortes finais por ação exploratória ou greedy. `evaluation.csv` e `evaluation_matches.csv` são incluídos na exportação. A avaliação reutiliza os adversários selecionados em serviços separados, não é validação contra adversários inéditos. Quatro replays podem consumir cerca de 0,8 GB de RAM só para observações float32; avaliações acrescentam tempo. ZIPs preservam pesos e otimizador, não o replay nem retomada exata.
+
+CLI: `python -m neural_snake.experiment --suite ddqn --opponent battlesnake:snek@auto --opponent battlesnake:snork@auto --steps 65536 --output runs/ddqn`.
+
+Referências: [PER](https://arxiv.org/abs/1511.05952), [Dueling](https://arxiv.org/abs/1511.06581), [Rainbow](https://arxiv.org/abs/1710.02298), [SB3 DQN 2.9.2](https://stable-baselines3.readthedocs.io/en/v2.9.2/modules/dqn.html).
+
+## Comparação experimental anterior (1×1)
+
+Selecione **Experimento PPO 1x1** na interface para acompanhar quatro métodos no mesmo painel, independentemente da qualificação populacional:
 
 | Rede | Método |
 | --- | --- |
@@ -610,7 +618,7 @@ Cada rede possui seu próprio ambiente e instâncias de adversários automático
 `comparison.csv`, os históricos e os quatro checkpoints são exportáveis. Os checkpoints identificam seu algoritmo no arquivo de dados. O carregador `neural_snake.network.load_model` seleciona PPO ou Double DQN automaticamente. A avaliação CLI aceita `--players 2` e `--reward-config`. A exportação TorchScript retorna logits para PPO e valores Q para Double DQN (argmax para ação determinística). O manifesto ZIP registra algoritmo, transições e SHA-256 de cada checkpoint. Os modelos do experimento são verificados por recarregamento antes da substituição atômica: tensores de política, otimizador, saídas e ações determinísticas devem coincidir. A parada manual termina a rotação atual para manter o orçamento igual entre redes. O replay é mantido entre blocos da sessão, mas não é exportado; o ZIP D não permite retomada exata do experimento. Os utilitários de redimensionamento e poda permanecem exclusivos para PPO.
 
 ```bash
-python -m neural_snake.experiment --opponent battlesnake:snek@auto --opponent battlesnake:snork@auto --steps 65536 --output runs/experiment
+python -m neural_snake.experiment --suite legacy --opponent battlesnake:snek@auto --opponent battlesnake:snork@auto --steps 65536 --output runs/experiment
 ```
 
 ## Experimentos por linha de comando
