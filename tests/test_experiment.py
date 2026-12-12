@@ -186,6 +186,7 @@ def test_ddqn_variants_real_training_evaluation_and_exports(tmp_path, monkeypatc
     state=run(args,pool_factory=lambda i:[lambda obs:0,lambda obs:1])
     assert state["reason"]=="budget_completed"
     assert all(a["verified_steps"]==64 and a["optimizer_updates"]>0 for a in state["agents"])
+    assert all(a["replay_size"]==64 for a in state["agents"])
     assert all([p["steps"] for p in a["evaluation_curve"]]==[0,32,64] for a in state["agents"])
     rows=list(csv.DictReader((tmp_path/"evaluation_matches.csv").open()))
     assert len(rows)==48
@@ -203,3 +204,55 @@ def test_ddqn_variants_real_training_evaluation_and_exports(tmp_path, monkeypatc
         assert {"evaluation.csv","evaluation_matches.csv"}<=set(archive.namelist())
         manifest=json.loads(archive.read("checkpoint_manifest.json"))
         assert [manifest[f"model_{n}.zip"]["variant"] for n in "ABCD"]==list(experiment.VARIANTS)
+
+
+def test_per_priorities_and_importance_weights():
+    from neural_snake.dqn_variants import PrioritizedReplay
+    from neural_snake.env import SnakeEnv
+    env=SnakeEnv(players=2,max_turns=4)
+    replay=PrioritizedReplay(8,env.observation_space,env.action_space,device="cpu",n_envs=1)
+    obs,_=env.reset(seed=7)
+    for i in range(4):
+        replay.add(obs[None],obs[None],np.array([i]),np.array([0.]),np.array([False]),[{}])
+    replay.update_priorities([0,1,2,3],[1,1,1,100])
+    state=np.random.get_state()
+    try:
+        np.random.seed(7)
+        sample,weights,indices=replay.sample_prioritized(2048,.6)
+    finally:
+        np.random.set_state(state)
+        env.close()
+    assert (indices==3).mean()>.7
+    assert weights.shape==(2048,1)
+    assert torch.all(weights[torch.from_numpy(indices==3)]<1)
+    assert torch.allclose(weights[torch.from_numpy(indices!=3)],torch.ones_like(weights[torch.from_numpy(indices!=3)]))
+
+
+def test_evaluation_does_not_touch_training_replay_or_weights():
+    from stable_baselines3.common.env_util import make_vec_env
+    from neural_snake.env import SnakeEnv
+    from neural_snake.experiment import create_experiment_model
+    from neural_snake.experiment_evaluation import evaluate_policy
+    from neural_snake.rewards import DEFAULT_REWARDS
+    import random
+    env=make_vec_env(lambda:SnakeEnv(players=2,max_turns=5),n_envs=1,seed=12)
+    try:
+        model=create_experiment_model(0,env,[4],8,12,1024,"ddqn")
+        model.learning_starts=16
+        model.learn(32)
+        weights={k:v.clone() for k,v in model.policy.state_dict().items()}
+        obs=model._last_obs.copy()
+        replay=model.replay_buffer
+        py,np_state,th=random.getstate(),np.random.get_state(),torch.random.get_rng_state()
+        first,rows=evaluate_policy(model,[lambda obs:0,lambda obs:1],DEFAULT_REWARDS,12,4)
+        second,again=evaluate_policy(model,[lambda obs:0,lambda obs:1],DEFAULT_REWARDS,12,4)
+        assert first==second and rows==again
+        assert model.num_timesteps==32 and replay.size()==32 and model.replay_buffer is replay
+        np.testing.assert_array_equal(model._last_obs,obs)
+        for key,value in weights.items():
+            torch.testing.assert_close(value,model.policy.state_dict()[key],rtol=0,atol=0)
+        assert random.getstate()==py
+        np.testing.assert_array_equal(np.random.get_state()[1],np_state[1])
+        torch.testing.assert_close(torch.random.get_rng_state(),th)
+    finally:
+        env.close()

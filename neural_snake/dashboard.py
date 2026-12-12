@@ -609,6 +609,7 @@ class Dashboard:
         self.library_button.configure(state="disabled")
         self.reward_button.configure(state="disabled")
         self.mode_select.configure(state="disabled")
+        self.budget_select.configure(state="disabled")
 
     def stop(self):
         if self.process is not None:
@@ -731,6 +732,7 @@ class Dashboard:
                     self.library_button.configure(state="normal")
                     self.reward_button.configure(state="normal")
                     self.mode_select.configure(state="readonly")
+                    self.budget_select.configure(state="readonly")
                     self.export_button.configure(state="normal" if self.has_checkpoint() else "disabled")
                     self.log.set("Exporte os modelos antes de fechar ou iniciar outra sessão.")
             sizes=(self.board.winfo_width(),self.board.winfo_height(),self.chart.winfo_width(),self.chart.winfo_height())
@@ -791,6 +793,11 @@ class Dashboard:
                 trend=active.get("reward_trend") or {}
                 if active.get("trend_matches"):
                     detail+=f"  •  Bônus +{trend['bonus']:.2f} / perdas −{trend['loss']:.2f} ({active['trend_matches']} partidas)"
+                if active.get("status")=="evaluating":
+                    e=data.get("evaluation_progress",{})
+                    detail+=f"  •  Avaliação greedy: {e.get('done',0)}/{e.get('total',0)} partidas"
+                elif data.get("suite")=="ddqn" and active.get("optimizer_updates") is not None:
+                    detail+=f"  •  {active['optimizer_updates']:,} atualizações · ε {active.get('exploration_rate',0):.1%}"
             self.detail.set(detail)
         qualified=sum(a["status"]=="qualified" for a in agents)
         matches=sum(a["matches"] for a in agents)+sum(a["self_matches"] for a in agents)//data["players"]
@@ -811,6 +818,7 @@ class Dashboard:
         evaluated=experimental and (self.population_data or {}).get("suite")=="ddqn"
         self.chart_title.set("SOBREVIVÊNCIA / avaliação sem exploração" if evaluated else "SOBREVIVÊNCIA / treino" if experimental else "OCUPAÇÃO  /  últimas partidas")
         self.table.heading("wins",text="Vitórias aval." if evaluated else "Vitórias")
+        self.table.heading("net",text="Saldo aval." if evaluated else "Saldo")
         self.table.configure(height=len(agents))
         names={a["name"] for a in agents}
         for item in self.table.get_children():
@@ -910,6 +918,8 @@ class Dashboard:
             label=STATUS_NAMES.get(agent.get("status","pending"),"Aguardando")
             if data.get("experiment") and agent.get("warmup") and phase=="experiment":
                 label="Coleta inicial"
+            if agent.get("status")=="evaluating":
+                label="Avaliando (ε=0)"
             if phase=="initialization":
                 label="Pronta" if j<data.get("initialized",0) else "Aguardando"
             elif phase=="self_play":

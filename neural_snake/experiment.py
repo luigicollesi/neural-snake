@@ -240,7 +240,13 @@ def run(args, pool_factory=None):
                         agent["status"]="evaluating"
                         state["active_agent"]=agent["name"]
                         publish()
-                        metrics, rows=evaluate_policy(model,eval_pool,rewards,args.seed,games)
+                        state["evaluation_progress"]=dict(model=agent["name"],done=0,total=games,steps=model.num_timesteps)
+                        publish()
+                        def evaluation_progress(done,total):
+                            state["evaluation_progress"]["done"]=done
+                            if done%10==0 or done==total:
+                                publish()
+                        metrics, rows=evaluate_policy(model,eval_pool,rewards,args.seed,games,on_progress=evaluation_progress)
                         point=dict(steps=model.num_timesteps,**metrics)
                         agent["evaluation"]=point
                         agent["evaluation_curve"]=(agent.get("evaluation_curve",[])+[point])[-257:]
@@ -249,6 +255,7 @@ def run(args, pool_factory=None):
                         agent["status"]="queued"
                         print(f"[Evaluation] {agent['name']} | steps {model.num_timesteps} | survival {metrics['survival']:.2f} | win {metrics['win_rate']:.2%}",flush=True)
                     state["active_agent"]=None
+                    state.pop("evaluation_progress",None)
                     publish()
             state["phase"]="experiment"
             publish()

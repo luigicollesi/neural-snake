@@ -7,7 +7,7 @@ from .env import SnakeEnv
 from .rewards import DEATH_KEYS
 
 
-def evaluate_policy(model, pool, rewards, seed, games):
+def evaluate_policy(model, pool, rewards, seed, games, on_progress=None):
     py, np_state, th = random.getstate(), np.random.get_state(), torch.random.get_rng_state()
     mode = model.policy.training
     rows = []
@@ -34,6 +34,8 @@ def evaluate_policy(model, pool, rewards, seed, games):
                         break
             finally:
                 env.close()
+            if on_progress is not None:
+                on_progress(i+1, games)
     finally:
         model.policy.set_training_mode(mode)
         random.setstate(py)

@@ -166,6 +166,11 @@ def test_experimental_command_and_budget(tmp_path):
     cmd=dashboard.experiment_command(tmp_path,["battlesnake:snek@auto","battlesnake:snork@auto"],42,tmp_path/"rewards.json")
     assert "neural_snake.experiment" in cmd
     assert "--validation" not in cmd
+    assert cmd[cmd.index("--suite")+1]=="ddqn"
+    assert cmd[cmd.index("--steps")+1]=="65536"
+    legacy=dashboard.experiment_command(tmp_path,["battlesnake:snek@auto","battlesnake:snork@auto"],42,tmp_path/"rewards.json",131072,"legacy")
+    assert legacy[legacy.index("--suite")+1]=="legacy"
+    assert legacy[legacy.index("--steps")+1]=="131072"
     agents=[dict(name=n,steps=256,status="queued") for n in "ABCD"]
     state=dict(experiment=True,phase="experiment",budget=512,agents=agents)
     assert dashboard.phase_progress(state,{})[:2]==(1024,2048)
